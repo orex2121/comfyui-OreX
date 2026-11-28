@@ -1,4 +1,5 @@
 import os
+import shutil
 import sys
 import time
 from contextlib import contextmanager
@@ -15,6 +16,20 @@ from PIL import Image, ImageFilter
 # won't force a re-download for this node either.
 _MODEL_ID = "damo/cv_unet_skin_retouching_torch"
 _MODEL_REVISION = "v1.0.2"
+
+# Helper models that the main model's own code (ms_wrapper.py) loads
+# internally through modelscope's pipeline(). They are downloaded into
+# the same shared folder by this node, so everything ends up in one place.
+_HELPER_MODELS = (
+    "damo/cv_resnet50_face-detection_retinaface",
+)
+
+# If a model is not in ComfyUI/models/modelscope/ but is found in the
+# global ModelScope cache (~/.cache/modelscope), copy it into
+# ComfyUI/models/modelscope/ once, so that folder becomes self-contained
+# (and can be handed to someone else as is). Set to False to use the
+# global cache copy in place without copying.
+_COPY_FROM_GLOBAL_CACHE = True
 
 # Print a per-stage timing breakdown of the ModelScope pipeline after
 # every image (face detection, ONNX skin mask, local retouch, etc.).
@@ -106,20 +121,120 @@ def _find_local_model_dir(model_id):
     return None
 
 
+def _manual_install_hint(model_id):
+    """Text explaining how to put a model on disk by hand."""
+    org, _, name = model_id.rpartition("/")
+    target = os.path.join(_MODELS_DIR, org, name)
+    return (
+        f"If this is a ModelScope rate limit (403 / '操作过于频繁') or an "
+        f"'Authentication token does not exist' error, wait 15-30 minutes "
+        f"and try again, or turn off VPN/proxy. You can also download the "
+        f"model by hand and put it into:\n    {target}\n"
+        f"The folder needs configuration.json and the weights "
+        f"(e.g. pytorch_model.pt). Model page: "
+        f"https://modelscope.cn/models/{model_id} (the model may also be "
+        f"published as iic/{name}). Direct file links of the form "
+        f"https://modelscope.cn/models/{model_id}/resolve/master/<file> "
+        f"are reported to download without a token even when the API "
+        f"endpoints return 403."
+    )
+
+
+def _copy_into_models_dir(src, model_id):
+    """
+    Copy a model folder into ComfyUI/models/modelscope/<org>/<name>.
+    Copies into a temporary folder first, so a failed or interrupted copy
+    never leaves a half-copied model behind. Returns the new path, or
+    None if copying failed.
+    """
+    org, _, name = model_id.rpartition("/")
+    dst = os.path.join(_MODELS_DIR, org, name)
+    tmp = dst + ".copying"
+    try:
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if os.path.isdir(tmp):
+            shutil.rmtree(tmp)
+        shutil.copytree(src, tmp)
+        if os.path.isdir(dst):
+            shutil.rmtree(dst)
+        os.replace(tmp, dst)
+        print(f"[OreX_SkinRetouchingAI] Copied {model_id} from the global "
+              f"ModelScope cache into {dst}")
+        return dst
+    except Exception as e:
+        print(f"[OreX_SkinRetouchingAI] Could not copy {model_id} into "
+              f"{_MODELS_DIR} ({e}); using the cached copy in place.")
+        try:
+            if os.path.isdir(tmp):
+                shutil.rmtree(tmp)
+        except Exception:
+            pass
+        return None
+
+
+def _ensure_local_model(model_id, revision=None):
+    """
+    Make sure model_id is available on disk and return its folder.
+    Order: ComfyUI/models/modelscope/ -> global ModelScope cache
+    (copied into models/modelscope/) -> download into models/modelscope/.
+    """
+    os.makedirs(_MODELS_DIR, exist_ok=True)
+
+    local = _find_in_base(_MODELS_DIR, model_id)
+    if local is not None:
+        return local
+
+    cached = _find_in_base(_global_modelscope_hub_dir(), model_id)
+    if cached is not None:
+        if _COPY_FROM_GLOBAL_CACHE:
+            copied = _copy_into_models_dir(cached, model_id)
+            if copied is not None and _is_valid_model_dir(copied):
+                return copied
+        return cached
+
+    # Not on disk anywhere: download into the shared folder. The model
+    # may be published under the old (damo/...) or new (iic/...) namespace.
+    from modelscope.hub.snapshot_download import snapshot_download
+
+    candidates = [model_id]
+    if model_id.startswith("damo/"):
+        candidates.append("iic/" + model_id[len("damo/"):])
+
+    errors = []
+    for candidate in candidates:
+        try:
+            print(f"[OreX_SkinRetouchingAI] Model {candidate} not found "
+                  f"locally, downloading into {_MODELS_DIR} ...")
+            kwargs = {"cache_dir": _MODELS_DIR}
+            if revision:
+                kwargs["revision"] = revision
+            return snapshot_download(candidate, **kwargs)
+        except Exception as e:
+            errors.append(f"{candidate}: {e}")
+
+    raise RuntimeError(
+        f"[OreX_SkinRetouchingAI] Could not download model {model_id}:\n  "
+        + "\n  ".join(errors) + "\n" + _manual_install_hint(model_id)
+    )
+
+
 @contextmanager
 def _offline_first_snapshot_download():
     """
-    While active, modelscope's snapshot_download returns a local folder
-    right away (no network request at all) if the requested model is
-    already on disk. Otherwise it falls through to the original
-    function and downloads normally.
+    While active, modelscope resolves models that are already on disk
+    without any network request:
+      * snapshot_download() returns the local folder right away;
+      * read_config() (which newer modelscope versions call BEFORE
+        snapshot_download(), and which can fail with 403
+        "Authentication token does not exist" even for public models)
+        is redirected to the local folder as well.
+    Models that are not found locally fall through to the original
+    functions and behave as usual.
 
     This is needed because the skin-retouching model's own wrapper
     (ms_wrapper.py) loads extra sub-models, e.g. the face detector
     damo/cv_resnet50_face-detection_retinaface, through the regular
-    pipeline() -> snapshot_download() path, and the newer modelscope
-    always lists the repo files over the network first, which fails
-    with a 403 when ModelScope's rate limit is hit.
+    pipeline() path.
     """
     import modelscope.pipelines.builder as ms_builder
     import modelscope.hub.snapshot_download as ms_snapshot
@@ -146,13 +261,34 @@ def _offline_first_snapshot_download():
     for module in (ms_builder, ms_snapshot):
         if hasattr(module, "snapshot_download"):
             original = module.snapshot_download
-            originals.append((module, original))
+            originals.append(("snapshot_download", module, original))
             module.snapshot_download = make_patched(original)
+
+    if hasattr(ms_builder, "read_config"):
+        original_read_config = ms_builder.read_config
+
+        def patched_read_config(model_id_or_path, *args, **kwargs):
+            try:
+                if isinstance(model_id_or_path, str) \
+                        and not os.path.exists(model_id_or_path):
+                    local = _find_local_model_dir(model_id_or_path)
+                    if local is not None:
+                        print(f"[OreX_SkinRetouchingAI] Using local "
+                              f"config for {model_id_or_path}: {local}")
+                        model_id_or_path = local
+            except Exception as e:  # never break loading because of it
+                print(f"[OreX_SkinRetouchingAI] Local config lookup "
+                      f"failed for {model_id_or_path}: {e}")
+            return original_read_config(model_id_or_path, *args, **kwargs)
+
+        originals.append(("read_config", ms_builder, original_read_config))
+        ms_builder.read_config = patched_read_config
+
     try:
         yield
     finally:
-        for module, original in originals:
-            module.snapshot_download = original
+        for attr, module, original in originals:
+            setattr(module, attr, original)
 
 
 # ---------------------------------------------------------------------
@@ -244,20 +380,19 @@ class OreX_SkinRetouchingAI:
     shift with `density`, and restrict it to a masked region with a
     feathered edge.
 
-    Model weights are stored in a shared ComfyUI/models/modelscope/
-    folder (via modelscope's snapshot_download with a custom cache_dir),
+    Model weights live in a shared ComfyUI/models/modelscope/ folder,
     not inside this package and not the global ModelScope cache
-    (~/.cache/modelscope). This means the node isn't tied to this
-    package's location, and clearing the global ModelScope cache won't
-    trigger a re-download here either - only deleting
-    models/modelscope/ would.
+    (~/.cache/modelscope). This includes the helper model used by the
+    main model's code (the face detector). On first run the node makes
+    sure every model is there: it uses what is already in that folder,
+    otherwise copies it once from the global ModelScope cache if it is
+    found there, otherwise downloads it into that folder. Afterwards no
+    network requests are made at all, so ModelScope rate limits,
+    authentication errors and being offline don't matter. The whole
+    folder can be copied to another ComfyUI install as is.
 
-    If the weights (the main model and its helper models, such as the
-    face detector) are already present locally - in models/modelscope/
-    or in the global ModelScope cache - the node uses them directly and
-    makes NO network requests, so ModelScope rate limits and being
-    offline don't matter. Downloads happen only for models that are
-    not found locally.
+    If no face is found in an image, the image is passed through
+    unchanged (with a message in the console).
 
     For every processed image the node prints a timing line to the
     console (model time, total time, peak VRAM growth, GPU name,
@@ -329,45 +464,21 @@ class OreX_SkinRetouchingAI:
                    "ModelScope model, with adjustable strength and mask.")
 
     @classmethod
-    def _get_model_dir(cls):
-        """
-        Return the local folder with the main model's weights. Uses the
-        existing local copy if there is one (no network access at
-        all); otherwise downloads it once via snapshot_download.
-        """
-        os.makedirs(_MODELS_DIR, exist_ok=True)
-
-        local_dir = _find_in_base(_MODELS_DIR, _MODEL_ID)
-        if local_dir is not None:
-            return local_dir
-
-        print(f"[OreX_SkinRetouchingAI] Model not found in {_MODELS_DIR}, "
-              f"downloading {_MODEL_ID} ({_MODEL_REVISION})...")
-        from modelscope.hub.snapshot_download import snapshot_download
-        try:
-            local_dir = snapshot_download(
-                _MODEL_ID, revision=_MODEL_REVISION, cache_dir=_MODELS_DIR
-            )
-        except Exception as e:
-            raise RuntimeError(
-                f"[OreX_SkinRetouchingAI] Failed to download the model "
-                f"{_MODEL_ID} from ModelScope: {e}\n"
-                f"If this is a rate limit (403 / '操作过于频繁'), wait a "
-                f"while and try again, or turn off VPN/proxy. You can also "
-                f"download the model manually into: {_MODELS_DIR}"
-            ) from e
-        return local_dir
-
-    @classmethod
     def _get_pipeline(cls):
         if cls._pipeline is None:
             from modelscope.pipelines import pipeline
 
             t_load = time.perf_counter()
-            local_dir = cls._get_model_dir()
+
+            # Make sure the main model and its helper models are on disk,
+            # in ComfyUI/models/modelscope/ (copy/download only if missing).
+            local_dir = _ensure_local_model(_MODEL_ID, _MODEL_REVISION)
+            for helper_id in _HELPER_MODELS:
+                _ensure_local_model(helper_id)
+
             try:
-                # Helper models loaded inside the pipeline (face detector
-                # etc.) are also resolved from local disk first.
+                # Everything is on disk now: resolve models without any
+                # network request while the pipeline is being built.
                 with _offline_first_snapshot_download():
                     pipe = pipeline(
                         "skin-retouching-torch",
@@ -378,10 +489,10 @@ class OreX_SkinRetouchingAI:
             except Exception as e:
                 raise RuntimeError(
                     f"[OreX_SkinRetouchingAI] Failed to build the pipeline: "
-                    f"{e}\nIf this is a ModelScope rate limit (403 / "
-                    f"'操作过于频繁') for a helper model that isn't on disk "
-                    f"yet, wait 15-30 minutes and run again - it will be "
-                    f"downloaded once and reused afterwards."
+                    f"{e}\n"
+                    f"Models are expected in: {_MODELS_DIR}\n"
+                    + "\n".join(_manual_install_hint(m)
+                                for m in _HELPER_MODELS)
                 ) from e
             if _PROFILE:
                 _install_profiling(pipe)
@@ -404,6 +515,18 @@ class OreX_SkinRetouchingAI:
             t_total = time.perf_counter()
 
             img_np = np.clip(image[i].cpu().numpy(), 0.0, 1.0)  # H,W,C RGB 0..1
+            # The model and the blend below work with exactly 3 channels.
+            # Images with an alpha channel (RGBA, e.g. the output of a
+            # crop node) are reduced to RGB (alpha is dropped, the result
+            # is always plain RGB); grayscale images are expanded to RGB.
+            if img_np.ndim == 2:
+                img_np = img_np[..., None]
+            if img_np.shape[-1] == 1:
+                img_np = np.repeat(img_np, 3, axis=-1)
+            elif img_np.shape[-1] == 2:
+                img_np = np.repeat(img_np[..., :1], 3, axis=-1)
+            elif img_np.shape[-1] > 3:
+                img_np = img_np[..., :3]
             pil_img = Image.fromarray((img_np * 255).astype(np.uint8)).convert("RGB")
 
             vram_base = 0
@@ -434,7 +557,20 @@ class OreX_SkinRetouchingAI:
                 _note_peak()
                 vram_peak_mb = (_RUN["peak_abs"] - vram_base) / (1024 ** 2)
 
-            out_bgr = np.asarray(out[OutputKeys.OUTPUT_IMG])
+            if OutputKeys.OUTPUT_IMG in out:
+                out_bgr = np.asarray(out[OutputKeys.OUTPUT_IMG])
+            elif "pred" in out:
+                # The model's wrapper returns {'pred', 'face_num'} with
+                # 'pred' being the untouched image when the face
+                # detector found no faces at all. Pass it through
+                # instead of crashing with a KeyError.
+                print(f"[OreX_SkinRetouchingAI] No face detected in image "
+                      f"{i + 1}/{batch}, passing it through unchanged.")
+                out_bgr = np.asarray(out["pred"])
+            else:
+                raise RuntimeError(
+                    f"[OreX_SkinRetouchingAI] Unexpected pipeline "
+                    f"output keys: {list(out.keys())}")
             out_rgb = out_bgr[..., ::-1].astype(np.float32) / 255.0
 
             if out_rgb.shape[:2] != img_np.shape[:2]:
