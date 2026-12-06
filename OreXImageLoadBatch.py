@@ -36,8 +36,9 @@ class OreXImageLoadBatch:
             },
         }
 
-    RETURN_TYPES = ("IMAGE", "STRING", "STRING", "INT", "INT")
-    RETURN_NAMES = ("image", "filename", "folder_path", "number_of_files", "current_index")
+    # Выход "mask" добавлен ПОСЛЕДНИМ, чтобы не сбить связи в уже сохранённых воркфлоу.
+    RETURN_TYPES = ("IMAGE", "STRING", "STRING", "INT", "INT", "MASK")
+    RETURN_NAMES = ("image", "filename", "folder_path", "number_of_files", "current_index", "mask")
     FUNCTION = "load_batch_images"
     CATEGORY = "OreX/Image"
 
@@ -137,12 +138,28 @@ class OreXImageLoadBatch:
             image_tensor = image_tensor.unsqueeze(0) # 1, H, W, C
         return image_tensor
 
+    def extract_alpha_mask(self, image):
+        """
+        Извлекает прозрачность файла в виде маски ComfyUI: [1, H, W], 1.0 = прозрачно, 0.0 = непрозрачно.
+        Вызывать ДО конвертации в RGB, иначе альфа будет потеряна.
+        Если у файла нет прозрачности - возвращается нулевая маска РЕАЛЬНОГО размера изображения
+        (полностью непрозрачное изображение), поэтому смешанные папки (с фоном и без) работают без ошибок.
+        """
+        has_alpha = ('A' in image.getbands()) or (image.mode == 'P' and 'transparency' in image.info)
+        
+        if has_alpha:
+            alpha = image.convert('RGBA').getchannel('A')
+            alpha_np = np.array(alpha).astype(np.float32) / 255.0
+            return (1.0 - torch.from_numpy(alpha_np)).unsqueeze(0)
+        
+        return torch.zeros((1, image.height, image.width), dtype=torch.float32)
+
     def load_batch_images(self, folder_path, file_pattern, start_index, seed, mode, label, allow_rgba_output):
         processed_path = self.sanitize_path(folder_path)
         
         if not os.path.exists(processed_path):
             print(f"[OreX] Path does not exist: {processed_path}")
-            return (torch.zeros((1, 64, 64, 3)), "", processed_path, 0, 0) # Безопасный возврат пустого тензора
+            return (torch.zeros((1, 64, 64, 3)), "", processed_path, 0, 0, torch.zeros((1, 64, 64))) # Безопасный возврат пустого тензора
         
         # Кэш теперь жестко привязан к label (названию батча).
         cache_key = f"{processed_path}_{file_pattern}_{label}"
@@ -159,7 +176,7 @@ class OreXImageLoadBatch:
         
         if total_count == 0:
             print(f"[OreX] No valid images found in path: {processed_path}")
-            return (torch.zeros((1, 64, 64, 3)), "", processed_path, 0, 0)
+            return (torch.zeros((1, 64, 64, 3)), "", processed_path, 0, 0, torch.zeros((1, 64, 64)))
         
         if start_index >= total_count:
             start_index = 0
@@ -173,10 +190,13 @@ class OreXImageLoadBatch:
                 self.current_indices[label] = start_index
             image, filename, current_index = self.get_next_image(image_paths, label)
         else:
-            return (torch.zeros((1, 64, 64, 3)), "", processed_path, total_count, 0)
+            return (torch.zeros((1, 64, 64, 3)), "", processed_path, total_count, 0, torch.zeros((1, 64, 64)))
         
         if image is None:
-            return (torch.zeros((1, 64, 64, 3)), "", processed_path, total_count, current_index)
+            return (torch.zeros((1, 64, 64, 3)), "", processed_path, total_count, current_index, torch.zeros((1, 64, 64)))
+        
+        # МАСКА ПРОЗРАЧНОСТИ: берём из файла до любых конвертаций (всегда, независимо от allow_rgba_output)
+        mask_tensor = self.extract_alpha_mask(image)
         
         # ГАРАНТИЯ КОНСИСТЕНТНОСТИ КАНАЛОВ (Крайне важно для ComfyUI)
         if allow_rgba_output:
@@ -187,7 +207,7 @@ class OreXImageLoadBatch:
                 image = image.convert('RGB')
         
         image_tensor = self.pil2tensor(image)
-        return (image_tensor, filename, processed_path, total_count, current_index)
+        return (image_tensor, filename, processed_path, total_count, current_index, mask_tensor)
 
 NODE_CLASS_MAPPINGS = {
     "orex Load Image Batch": OreXImageLoadBatch,

@@ -163,8 +163,23 @@ async def orex_load_video_metadata(request):
     return web.json_response({"fps": float(source.get_frame_rate())})
 
 
+def _cache_video_modes(data):
+    # ComfyUI calls fingerprint_inputs without the graph. Capture links before execution.
+    prompt = data.get("prompt", {})
+    for node_id, node in prompt.items():
+        if node.get("class_type") != "OreXLoadVideo":
+            continue
+        file = node.get("inputs", {}).get("file")
+        if isinstance(file, str) and folder_paths.exists_annotated_filepath(file):
+            stat = os.stat(folder_paths.get_annotated_filepath(file))
+            slots = _connected_output_slots(prompt, node_id)
+            node["is_changed"] = [stat.st_mtime_ns, stat.st_size, sorted(slots)]
+    return data
+
+
 if getattr(PromptServer, "instance", None) is not None:
     PromptServer.instance.routes.get("/orex/load-video-metadata")(orex_load_video_metadata)
+    PromptServer.instance.add_on_prompt_handler(_cache_video_modes)
 
 
 class OreXLoadVideo(io.ComfyNode):
@@ -221,10 +236,8 @@ class OreXLoadVideo(io.ComfyNode):
                     max=240.0,
                     step=1.0,
                     tooltip=(
-                        "Frame rate for the images output only. Frames are dropped or duplicated without changing playback duration. "
-                        "It is intentionally ignored in video mode to avoid decoding and re-encoding. 0 keeps the source FPS.\n"
-                        "Частота кадров только для выхода images. Кадры удаляются или дублируются без изменения длительности воспроизведения. "
-                        "В режиме video параметр намеренно игнорируется, чтобы избежать декодирования и повторного кодирования. 0 сохраняет исходный FPS."
+                        "Frame rate for video and images. Drop or duplicate frames to preserve playback speed. 0 keeps source FPS.\n"
+                        "Частота кадров video и images. Кадры пропускаются или дублируются с сохранением скорости. 0 сохраняет исходный FPS."
                     ),
                 ),
                 io.Combo.Input(
@@ -232,10 +245,8 @@ class OreXLoadVideo(io.ComfyNode):
                     options=["Default", *RESOLUTION_PRESETS],
                     default="Default",
                     tooltip=(
-                        "Resolution for the images output only. Resizing runs on the CPU, preserves the aspect ratio, and automatically rotates the preset box for portrait video. "
-                        "It is intentionally ignored in video mode to keep the original stream without decoding. Default keeps the source size.\n"
-                        "Разрешение только для выхода images. Масштабирование выполняется на CPU, сохраняет пропорции и автоматически поворачивает рамку пресета для вертикального видео. "
-                        "В режиме video параметр намеренно игнорируется, чтобы сохранить исходный поток без декодирования. Default сохраняет исходный размер."
+                        "Resolution for video and images. Default keeps the source size.\n"
+                        "Разрешение video и images с сохранением пропорций. Default сохраняет исходный размер."
                     ),
                 ),
             ],
@@ -243,9 +254,9 @@ class OreXLoadVideo(io.ComfyNode):
                 io.Video.Output(
                     display_name="video",
                     tooltip=(
-                        "Trimmed ComfyUI VIDEO object. Connecting this output selects video mode: the source stream stays lazy and frames are not decoded, resized, or frame-rate converted. "
+                        "Trimmed VIDEO. Resizing decodes frames on the CPU. "
                         "Do not connect video and images at the same time.\n"
-                        "Обрезанный объект VIDEO ComfyUI. Подключение этого выхода выбирает режим video: исходный поток остаётся отложенным, кадры не декодируются, не масштабируются и не преобразуются по FPS. "
+                        "Обрезанный VIDEO. При масштабировании кадры декодируются на CPU. "
                         "Не подключайте video и images одновременно."
                     ),
                 ),
@@ -260,9 +271,9 @@ class OreXLoadVideo(io.ComfyNode):
                 ),
                 io.Audio.Output(display_name="audio", tooltip="Audio trimmed to exactly the same range as video or images. It is decoded only when this output is connected.\nАудио, обрезанное точно по тому же диапазону, что video или images. Декодируется только при подключении этого выхода."),
                 io.Int.Output(display_name="frame_count", tooltip="Number of frames in the selected result. In video mode it is read from stream metadata without creating an image tensor.\nКоличество кадров выбранного результата. В режиме video считывается из метаданных потока без создания тензора изображений."),
-                io.Float.Output(display_name="fps", tooltip="Frame rate of the selected result. In images mode this includes set_fps conversion.\nЧастота кадров выбранного результата. В режиме images учитывает преобразование set_fps."),
-                io.Int.Output(display_name="width", tooltip="Width of the selected result in pixels. In images mode this includes resolution scaling.\nШирина выбранного результата в пикселях. В режиме images учитывает масштабирование resolution."),
-                io.Int.Output(display_name="height", tooltip="Height of the selected result in pixels. In images mode this includes resolution scaling.\nВысота выбранного результата в пикселях. В режиме images учитывает масштабирование resolution."),
+                io.Float.Output(display_name="fps", tooltip="Frame rate of the selected result. Includes set_fps conversion.\nЧастота кадров выбранного результата. Учитывает преобразование set_fps."),
+                io.Int.Output(display_name="width", tooltip="Width of the selected result in pixels. Includes resolution scaling.\nШирина выбранного результата в пикселях. Учитывает масштабирование resolution."),
+                io.Int.Output(display_name="height", tooltip="Height of the selected result in pixels. Includes resolution scaling.\nВысота выбранного результата в пикселях. Учитывает масштабирование resolution."),
                 io.Float.Output(display_name="duration", tooltip="Duration of the selected result in seconds.\nДлительность выбранного результата в секундах."),
             ],
             hidden=[io.Hidden.prompt, io.Hidden.unique_id],
@@ -280,83 +291,67 @@ class OreXLoadVideo(io.ComfyNode):
                 "Connect either video or images, not both. / Подключите либо video, либо images, но не оба выхода одновременно."
             )
 
-        if video_mode:
-            start_seconds = float(start_time)
-            duration_seconds = float(durations)
-            video = source.as_trimmed(start_seconds, duration_seconds, strict_duration=False)
-            if video is None:
-                raise ValueError("The requested video range is empty. / Запрошенный диапазон видео пуст.")
-            width, height = video.get_dimensions()
-            frame_count = video.get_frame_count()
-            output_fps = float(video.get_frame_rate())
-            output_duration = float(video.get_duration())
-            audio = _load_trimmed_audio(path, start_seconds, duration_seconds) if 2 in connected else None
-            empty_images = torch.empty((0, 1, 1, 3), dtype=torch.float32)
-            preview = (
-                save_video_preview(video)
-                if float(start_time) or float(durations)
-                else preview_input_video(file, source)
-            )
-            return io.NodeOutput(
-                video,
-                empty_images,
-                audio,
-                frame_count,
-                output_fps,
-                width,
-                height,
-                output_duration,
-                ui=preview,
-            )
-
         source_fps = Fraction(source.get_frame_rate())
-        start_frame = max(0, round(float(start_time)))
-        max_frames = max(0, round(float(durations)))
-        start_seconds = start_frame / float(source_fps)
-        duration_seconds = max_frames / float(source_fps) if max_frames else 0.0
+        if images_mode:
+            start_seconds = max(0, round(start_time)) / float(source_fps)
+            max_frames = max(0, round(durations))
+            duration_seconds = max_frames / float(source_fps)
+        else:
+            start_seconds, duration_seconds = float(start_time), float(durations)
+            max_frames = 0
+
         video = source.as_trimmed(start_seconds, duration_seconds, strict_duration=False)
         if video is None:
             raise ValueError("The requested video range is empty. / Запрошенный диапазон видео пуст.")
 
-        components = video.get_components()
-        images = components.images
-        if images.shape[0] == 0:
-            raise ValueError("No frames were decoded. / Не удалось декодировать ни одного кадра.")
+        width, height = video.get_dimensions()
+        resize = _target_dimensions(width, height, resolution) != (width, height)
+        convert = set_fps > 0 and abs(float(source_fps) - set_fps) >= 1e-6
+        if images_mode or resize or convert:
+            components = video.get_components()
+            if not len(components.images):
+                raise ValueError("No frames were decoded. / Не удалось декодировать ни одного кадра.")
+            source_fps = Fraction(components.frame_rate)
+            target = Fraction(str(set_fps)).limit_denominator(100000) if convert else source_fps
+            width, height = _target_dimensions(components.images.shape[2], components.images.shape[1], resolution)
 
-        if max_frames and images.shape[0] > max_frames:
-            images = images[:max_frames]
-        source_fps = Fraction(components.frame_rate)
-        output_fps = float(set_fps) if set_fps > 0 else float(source_fps)
-        images = _resample_frames(images, source_fps, output_fps)
-        dimensions = _target_dimensions(images.shape[2], images.shape[1], resolution)
-        images = _resize_frames(images, dimensions)
+            def transform(frames):
+                frames = frames[:max_frames] if max_frames else frames
+                frames = _resample_frames(frames, source_fps, float(target))
+                return _resize_frames(frames, (width, height))
 
-        frame_count = int(images.shape[0])
-        width, height = dimensions
-        output_duration = frame_count / output_fps
+            components.images = transform(components.images)
+            if components.alpha is not None:
+                components.alpha = transform(components.alpha.unsqueeze(-1)).squeeze(-1)
+            components.frame_rate = target
+            video = InputImpl.VideoFromComponents(components)
+            frame_count = len(components.images)
+            output_fps = float(target)
+            output_duration = frame_count / output_fps
+            audio = components.audio if images_mode or 2 in connected else None
+        else:
+            frame_count = video.get_frame_count()
+            output_fps = float(video.get_frame_rate())
+            output_duration = float(video.get_duration())
+            audio = _load_trimmed_audio(path, start_seconds, duration_seconds) if 2 in connected else None
+
         preview = (
             save_video_preview(video)
-            if start_frame or max_frames
+            if resize or convert or start_seconds or duration_seconds
             else preview_input_video(file, source)
-        )
+        ).as_dict()
+        preview["orex_result"] = [dict(width=width, height=height, fps=output_fps, duration=output_duration, frame_count=frame_count)]
         return io.NodeOutput(
-            None,
-            images,
-            components.audio,
-            frame_count,
-            output_fps,
-            width,
-            height,
-            output_duration,
+            None if images_mode else video,
+            components.images if images_mode else torch.empty((0, 1, 1, 3), dtype=torch.float32),
+            audio, frame_count, output_fps, width, height, output_duration,
             ui=preview,
         )
 
     @classmethod
     def fingerprint_inputs(cls, file, **kwargs):
-        path = folder_paths.get_annotated_filepath(file)
-        stat = os.stat(path)
-        connected = ",".join(map(str, sorted(_connected_output_slots(cls.hidden.prompt, cls.hidden.unique_id))))
-        return f"{stat.st_mtime_ns}:{stat.st_size}:{connected}"
+        # Direct execution without the prompt handler cannot safely reuse a mode.
+        return float("nan")
 
     @classmethod
     def validate_inputs(cls, file, **kwargs):

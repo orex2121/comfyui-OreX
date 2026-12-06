@@ -153,13 +153,8 @@ class OreX_RMBG:
     ):
         del model  # The selector intentionally contains only RMBG-2.0.
         rmbg = _load_model()
-        old_size = rmbg.image_size
-        rmbg.image_size = int(process_res)
-        try:
-            with torch.inference_mode():
-                masks = rmbg.encode_image(image).float().cpu()
-        finally:
-            rmbg.image_size = old_size
+        with torch.inference_mode():
+            masks = rmbg.encode_image(image, image_size=int(process_res)).float().cpu()
 
         masks = torch.stack([
             _filter_mask((mask * (2.0 - sensitivity)).clamp(0, 1), mask_blur, mask_offset)

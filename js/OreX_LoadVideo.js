@@ -43,6 +43,7 @@ function trimRange(node) {
 
 
 function updateTrimPreview(node) {
+    if (node._orexResult) return;
     const range = trimRange(node);
     const value = findWidget(node, "file")?.value;
     const url = fileUrl(value);
@@ -68,7 +69,7 @@ function updateTrimPreview(node) {
                 }
             });
         }
-        if (video.dataset.orexInputFile !== String(value)) {
+        if (video.getAttribute("src") !== url) {
             video.dataset.orexInputFile = String(value);
             video.src = url;
             video.load();
@@ -103,6 +104,7 @@ function wrapWidget(node, names, afterChange) {
     widget._orexWrapped = true;
     const callback = widget.callback;
     widget.callback = function () {
+        node._orexResult = null;
         const result = callback?.apply(this, arguments);
         afterChange();
         return result;
@@ -151,6 +153,9 @@ app.registerExtension({
         nodeType.prototype.onNodeCreated = function () {
             const result = onNodeCreated?.apply(this, arguments);
             const node = this;
+            for (const name of ["set_fps", "resolution"]) {
+                wrapWidget(node, [name], () => { updateTrimPreview(node); node.setDirtyCanvas?.(true); });
+            }
             wrapWidget(node, ["file"], () => {
                 updateResolution(node);
                 updateFps(node);
@@ -184,6 +189,14 @@ app.registerExtension({
             return result;
         };
 
+        const onExecuted = nodeType.prototype.onExecuted;
+        nodeType.prototype.onExecuted = function (message) {
+            this._orexResult = message?.orex_result?.[0];
+            for (const video of previewVideos(this)) video._orexTrimEnd = null;
+            this.setDirtyCanvas?.(true);
+            return onExecuted?.apply(this, arguments);
+        };
+
         const onDrawForeground = nodeType.prototype.onDrawForeground;
         nodeType.prototype.onDrawForeground = function (ctx) {
             onDrawForeground?.apply(this, arguments);
@@ -193,14 +206,30 @@ app.registerExtension({
             ctx.font = "bold 13px sans-serif";
             ctx.textAlign = "left";
             ctx.textBaseline = "middle";
-            ctx.fillText(this._orexVideoResolution, 10, 14);
-            if (this._orexVideoFps) {
+            const result = this._orexResult;
+            const fps = result?.fps ?? (Number(findWidget(this, "set_fps")?.value) || this._orexVideoFps);
+            const duration = result?.duration ?? this._orexVideoDuration;
+            ctx.fillText(result ? `${result.width}x${result.height}` : this._orexVideoResolution, 10, 14);
+            if (fps) {
                 ctx.fillStyle = "#2196ff";
-                ctx.fillText(`FPS: ${Number(this._orexVideoFps.toFixed(3))}`, 10, 32);
+                ctx.fillText(`FPS: ${Number(fps.toFixed(3))}`, 10, 32);
             }
-            if (this._orexVideoDuration) {
+            if (duration) {
                 ctx.fillStyle = "#ff4fa3";
-                ctx.fillText(`Duration: ${this._orexVideoDuration.toFixed(2)} s`, 10, 50);
+                ctx.fillText(`Duration: ${duration.toFixed(2)} s`, 10, 50);
+            }
+            let frames = result?.frame_count;
+            if (frames == null && fps && duration) {
+                const range = trimRange(this);
+                if (range) {
+                    const remaining = Math.max(0, duration - range.start);
+                    const seconds = Math.min(remaining, range.duration || remaining);
+                    frames = seconds ? Math.max(1, Math.round(seconds * fps)) : 0;
+                }
+            }
+            if (frames != null) {
+                ctx.fillStyle = "#66DFFF";
+                ctx.fillText(`Frames: ${frames}`, 10, 68);
             }
             ctx.restore();
         };

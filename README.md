@@ -135,10 +135,12 @@
 - Поле произвольных пропорций (`aspect_ratio`, текстом — например «5:7» или пиксели «300:1000») плюс быстрый выбор пресетов (1:1, 4:3, 3:4, 16:9, 9:16, 9:20, 2:3, 3:2, 21:9, Custom).
 - Кнопки быстрых действий: **Full Image** (сбросить выделение на всё изображение), **Center** (переместить текущую область в центр), **Maximize** (растянуть до ближайших границ кадра с сохранением пропорций).
 - 5 методов интерполяции при изменении размера: nearest-exact, bilinear, area, bicubic (по умолчанию), lanczos (через PIL, самый качественный).
-- Опциональный вход `mask` — обрезается и масштабируется вместе с изображением (если не подключён, на выходе сплошная белая маска нужного размера).
+- Опциональный вход `mask` — обрезается и масштабируется вместе с изображением (если не подключён и у изображения нет альфа-канала, на выходе сплошная белая маска нужного размера).
+- Сохранение прозрачности: если изображение пришло с альфа-каналом (RGBA) и/или подключена маска, выход `mask` содержит их объединённую маску прозрачности (как в ComfyUI: 1 = прозрачно), а отдельный выход `image_rgba` отдаёт обрезанное и масштабированное изображение с альфа-каналом. Выход `image` остаётся обычным RGB, чтобы не ломать узлы дальше по цепочке. Preview Image прозрачность не показывает — проверять результат нужно через Save Image.
 - Защиту от искажений: если пропорции виджетов `width`/`height` разошлись с реальной обрезанной областью (например, остались от предыдущего изображения), итоговый размер пересчитывается от фактической рамки, а не от устаревших значений.
 - Превью выделения генерируется самим узлом (с уменьшением до 1024px для скорости) и двуязычные (RU/EN) подсказки по каждому параметру.
-- Вывод: обрезанное и масштабированное изображение, маска, итоговые ширина и высота.
+- Подпись с итоговым размером в мегапикселях (`X.XX MP`) прямо на рамке выделения, над строкой `width × height px`; обновляется вживую при перетаскивании рамки и изменении параметров.
+- Вывод: обрезанное и масштабированное изображение (RGB), маска, итоговые ширина и высота, изображение с альфа-каналом (`image_rgba`).
 
 <a id="ru-6-image-chunk-cut"></a>
 #### 6. 🧩 Image Chunk Cut
@@ -417,8 +419,9 @@ AI-ретушь кожи через модель ModelScope (`damo/cv_unet_skin_
 - `label` — уникальный идентификатор батча; позволяет использовать несколько таких узлов на холсте без конфликта между собой (у каждого свой независимый счётчик).
 - `seed` — служит только для принудительного перезапуска чтения изображений, не влияет на выбор файла (поле "control before/after generate" не стоит ставить в `fixed`).
 - Переключатель альфа-канала (`allow_rgba_output`): 🟢ON — сохранять RGBA, 🔴OFF — принудительно конвертировать в RGB.
+- Маску прозрачности файла (`mask`, как в ComfyUI: 1 = прозрачно): берётся из альфа-канала файла (включая палитровые PNG с прозрачностью) независимо от `allow_rgba_output`; если у файла нет прозрачности — нулевая маска реального размера изображения, поэтому смешанные папки (с фоном и без) работают без ошибок.
 - Защиту от "зависания", если часть файлов пропала с диска между запусками — узел пропускает отсутствующие файлы и переходит к следующему.
-- Вывод: изображение, имя файла (без расширения), путь к папке, общее количество найденных файлов, индекс текущего изображения.
+- Вывод: изображение, имя файла (без расширения), путь к папке, общее количество найденных файлов, индекс текущего изображения, маска прозрачности (`mask`).
 
 <a id="ru-25-load-image-batch-size"></a>
 #### 25. 🖼️📦📏 Load Image Batch Size
@@ -432,8 +435,10 @@ AI-ретушь кожи через модель ModelScope (`damo/cv_unet_skin_
 - Естественную сортировку найденных файлов; список фиксируется на первом запуске под конкретный `label` (та же логика заморозки сессии, что в Load Image Batch, — защита от «снежного кома» при появлении новых файлов во время работы очереди); смена `label` заставляет пересканировать папку заново.
 - `seed` — для принудительного обновления списка по требованию (с той же оговоркой не ставить `control before/after generate` в `fixed`).
 - Переключатель `file_name_without_extension` — убирать ли расширение из имён файлов в выводе.
+- Переключатель альфа-канала (`allow_rgba_output`): 🟢ON — сохранять RGBA, 🔴OFF (по умолчанию) — принудительно конвертировать в RGB.
+- Маски прозрачности файлов (`mask`, как в ComfyUI: 1 = прозрачно) списком, по одной на изображение: берутся из альфа-канала файла независимо от `allow_rgba_output`; если у файла нет прозрачности — нулевая маска реального размера изображения.
 - Если `start_index` выходит за пределы количества файлов — подставляется последний доступный файл вместо ошибки; если запрошенная пачка выходит за конец списка, просто возвращается меньше изображений (без зацикливания, в отличие от инкрементального узла).
-- Вывод: список изображений, список имён файлов, путь к папке, общее число найденных файлов.
+- Вывод: список изображений, список имён файлов, путь к папке, общее число найденных файлов, список масок прозрачности (`mask`).
 
 <a id="ru-26-save-image"></a>
 #### 26. 💾 Save Image
@@ -593,14 +598,17 @@ AI-ретушь кожи через модель ModelScope (`damo/cv_unet_skin_
 Удаляет фон генеративной моделью RMBG-3.0. Узел использует уже загруженные компоненты Fibo 2, поэтому входы `clip` и `vae` подключаются из соответствующих загрузчиков workflow.
 
 **Узел поддерживает:**
-- Раскрывающийся список всех моделей из `ComfyUI/models/Diffusion_Models/`, включая подпапки; это позволяет выбрать переименованную или перемещённую модель.
-- Первый пункт `Download rmbg_3.0_int8_convrot`: сначала ищет `rmbg_3.0_int8_convrot.safetensors` во всём дереве `ComfyUI/models/Diffusion_Models/` и использует его без сетевого запроса; если файла нет, скачивает его из [OreX/Models2](https://huggingface.co/OreX/Models2/blob/main/RMBG/rmbg_3.0_int8_convrot.safetensors) в корень этой папки.
+- Раскрывающийся список всех моделей из `ComfyUI/models/diffusion_models/`, включая подпапки; это позволяет выбрать переименованную или перемещённую модель.
+- Первый пункт `Download rmbg_3.0_int8_convrot`: сначала ищет `rmbg_3.0_int8_convrot.safetensors` во всём дереве `ComfyUI/models/diffusion_models/`, затем в `ComfyUI/models/background_removal/` и использует его без сетевого запроса; если файла нет, скачивает его из [OreX/Models2](https://huggingface.co/OreX/Models2/blob/main/RMBG/rmbg_3.0_int8_convrot.safetensors) в корень папки `ComfyUI/models/diffusion_models/`.
 - Подключение CLIP `qwen3vl_4b_int8_convrot.safetensors` и VAE `flux2-vae.safetensors`, используемых в workflow Fibo 2; повторно загружать их внутри узла не требуется.
 - Настраиваемое целевое разрешение `processing_resolution` (по умолчанию 1024, примерно 1 мегапиксель) с сохранением пропорций, кратностью размеров 16 и возвратом маски к исходному разрешению.
 - Настройки генерации `steps` (4), `cfg` (1.0), `sampler_name` (`euler`) и `scheduler` (`simple`) с официально совместимыми значениями по умолчанию.
 - Редактируемый `prompt` с официальной инструкцией RMBG-3.0 по умолчанию; negative conditioning всегда остаётся пустым, как в официальной конфигурации.
 - Обработку каждого изображения в батче отдельно.
-- Управление `seed`, `sensitivity`, `mask_blur`, `mask_offset`, инвертированием маски, уточнением переднего плана и выгрузкой модели из памяти.
+- Управление `seed`, `sensitivity`, `mask_blur`, `mask_offset`, инвертированием маски и выгрузкой модели из памяти.
+- Очистку цвета переднего плана на полупрозрачных краях через список `refine_foreground`: `Off` (без изменений), `Multiply` (умножение RGB на маску), `Blur-Fusion` (оценка настоящего цвета объекта по размытым соседям; лучше для вуали, тюля и стекла) и `Multi-scale` (цвет берётся только у почти непрозрачных пикселей и распространяется наружу; лучше для волос и шерсти). Для `Blur-Fusion` и `Multi-scale` в режиме `Alpha` RGB отдаётся без умножения на прозрачность, в режиме `Color` композитинг считается как `F·α + цвет·(1−α)`.
+- Параметры очистки цвета: `fg_radius` и `fg_iterations` (только для `Blur-Fusion`), `fg_confidence` (для `Blur-Fusion` и `Multi-scale`). Параметры, не используемые в текущем режиме, становятся неактивными.
+- Цвет фона `background_color` в формате `#RRGGBB`: вводится вручную или выбирается палитрой под полем; активен только в режиме `Color`.
 - Прозрачный (`Alpha`) или однотонный (`Color`) фон и три выхода: `IMAGE`, `MASK`, `MASK IMAGE`.
 - Двуязычные подсказки для каждого параметра: английский текст, разделитель и русский текст.
 
@@ -800,10 +808,12 @@ An interactive crop node with a visual selection box right on the node's canvas 
 - A free-form aspect-ratio field (`aspect_ratio`, e.g. "5:7" or pixel sizes like "300:1000") plus a quick preset dropdown (1:1, 4:3, 3:4, 16:9, 9:16, 9:20, 2:3, 3:2, 21:9, Custom).
 - Quick-action buttons: **Full Image** (reset the selection to the whole image), **Center** (move the current selection to the center), **Maximize** (stretch to the nearest frame boundaries while keeping the aspect ratio).
 - 5 resize interpolation methods: nearest-exact, bilinear, area, bicubic (default), lanczos (via PIL, the highest quality).
-- An optional `mask` input — cropped and resized together with the image (if not connected, outputs a solid white mask at the final size).
+- An optional `mask` input — cropped and resized together with the image (if not connected and the image has no alpha channel, outputs a solid white mask at the final size).
+- Transparency preservation: if the image arrives with an alpha channel (RGBA) and/or a mask is connected, the `mask` output holds their combined transparency mask (ComfyUI convention: 1 = transparent), while the separate `image_rgba` output returns the cropped and resized image with its alpha channel. The `image` output stays plain RGB so downstream nodes keep working. Preview Image does not display transparency — check the result with Save Image.
 - A safety net against distortion: if the width/height widgets' proportions no longer match the actual cropped box (e.g. stale values left over from a previous image), the final size is recalculated from the real crop box instead.
 - A selection preview generated by the node itself (downscaled to max 1024px for speed) and bilingual (RU/EN) tooltips for every parameter.
-- Output: the cropped and resized image, the mask, and the final width and height.
+- A label with the final size in megapixels (`X.XX MP`) drawn right on the selection box, above the `width × height px` line; it updates live while dragging the box or changing parameters.
+- Output: the cropped and resized image (RGB), the mask, the final width and height, and the image with its alpha channel (`image_rgba`).
 
 <a id="en-6-image-chunk-cut"></a>
 #### 6. 🧩 Image Chunk Cut
@@ -1082,8 +1092,9 @@ Author: PaBoKor (Pavel K.)
 - `label` — a unique batch identifier; lets you use several such nodes on the canvas without conflicts (each keeps its own independent counter).
 - `seed` — only used to force a re-read of images, does not affect which file is picked (avoid setting "control before/after generate" to `fixed`).
 - Alpha-channel toggle (`allow_rgba_output`): 🟢ON — keep RGBA, 🔴OFF — force-convert to RGB.
+- The file's transparency mask (`mask`, ComfyUI convention: 1 = transparent): taken from the file's alpha channel (including palette PNGs with transparency) regardless of `allow_rgba_output`; if the file has no transparency, it is a zero mask at the image's actual size, so mixed folders (with and without background) work without errors.
 - Protection against a "hang" if some files disappear from disk between runs — the node skips missing files and moves to the next one.
-- Output: image, filename (without extension), folder path, total number of files found, current image index.
+- Output: image, filename (without extension), folder path, total number of files found, current image index, transparency mask (`mask`).
 
 <a id="en-25-load-image-batch-size"></a>
 #### 25. 🖼️📦📏 Load Image Batch Size
@@ -1097,8 +1108,10 @@ Similar to Load Image Batch, but instead of returning one image per run it loads
 - Natural sorting of matched files; the list is locked in on the first run for a given `label` (the same session-locking logic as Load Image Batch, protecting against a "snowball" effect if new files appear while the queue is running); changing `label` forces a rescan.
 - `seed` — to force a refresh of the list on demand (with the same warning against setting "control before/after generate" to `fixed`).
 - A `file_name_without_extension` toggle for the returned filenames.
+- An alpha-channel toggle (`allow_rgba_output`): 🟢ON — keep RGBA, 🔴OFF (default) — force-convert to RGB.
+- Per-file transparency masks (`mask`, ComfyUI convention: 1 = transparent) as a list, one per image: taken from the file's alpha channel regardless of `allow_rgba_output`; if a file has no transparency, it is a zero mask at the image's actual size.
 - If `start_index` is beyond the file count, it clamps to the last available file instead of erroring; if the requested batch runs past the end of the list, it simply returns fewer images (no wraparound, unlike the incremental node).
-- Output: a list of images, a list of filenames, the folder path, and the total number of files found.
+- Output: a list of images, a list of filenames, the folder path, the total number of files found, and a list of transparency masks (`mask`).
 
 <a id="en-26-save-image"></a>
 #### 26. 💾 Save Image
@@ -1258,14 +1271,17 @@ Author: OreX (Oleg K.)
 Removes backgrounds with the generative RMBG-3.0 model. The node reuses already loaded Fibo 2 components, so its `clip` and `vae` inputs are connected to the corresponding loaders in the workflow.
 
 **The node supports:**
-- A drop-down list of every model in `ComfyUI/models/Diffusion_Models/`, including subfolders, so a renamed or moved model can be selected.
-- The first option, `Download rmbg_3.0_int8_convrot`: it first searches the entire `ComfyUI/models/Diffusion_Models/` tree for `rmbg_3.0_int8_convrot.safetensors` and uses it without a network request; when absent, it downloads the model from [OreX/Models2](https://huggingface.co/OreX/Models2/blob/main/RMBG/rmbg_3.0_int8_convrot.safetensors) into that folder's root.
+- A drop-down list of every model in `ComfyUI/models/diffusion_models/`, including subfolders, so a renamed or moved model can be selected.
+- The first option, `Download rmbg_3.0_int8_convrot`: it first searches the entire `ComfyUI/models/diffusion_models/` tree, then `ComfyUI/models/background_removal/`, for `rmbg_3.0_int8_convrot.safetensors` and uses it without a network request; when absent, it downloads the model from [OreX/Models2](https://huggingface.co/OreX/Models2/blob/main/RMBG/rmbg_3.0_int8_convrot.safetensors) into the root of `ComfyUI/models/diffusion_models/`.
 - Connected CLIP `qwen3vl_4b_int8_convrot.safetensors` and VAE `flux2-vae.safetensors` components already used by the Fibo 2 workflow; the node does not load duplicate copies internally.
 - Configurable target `processing_resolution` (default 1024, approximately one megapixel), preserving aspect ratio and dimensions divisible by 16, followed by resizing the matte back to the original resolution.
 - Generation controls for `steps` (4), `cfg` (1.0), `sampler_name` (`euler`), and `scheduler` (`simple`) with official-compatible defaults.
 - An editable `prompt` containing the official RMBG-3.0 instruction by default; negative conditioning always remains empty, matching the official configuration.
 - Independent processing of every image in a batch.
-- Controls for `seed`, `sensitivity`, `mask_blur`, `mask_offset`, mask inversion, foreground refinement, and unloading the model from memory.
+- Controls for `seed`, `sensitivity`, `mask_blur`, `mask_offset`, mask inversion, and unloading the model from memory.
+- Foreground color cleanup on semi-transparent edges through the `refine_foreground` list: `Off` (no change), `Multiply` (RGB multiplied by the matte), `Blur-Fusion` (estimates the real object color from blurred neighbors; better for veils, tulle and glass) and `Multi-scale` (takes colors only from nearly opaque pixels and spreads them outward; better for hair and fur). With `Blur-Fusion` and `Multi-scale`, RGB in `Alpha` mode is output without being multiplied by transparency, and in `Color` mode the result is `F·α + color·(1−α)`.
+- Cleanup parameters: `fg_radius` and `fg_iterations` (`Blur-Fusion` only), `fg_confidence` (`Blur-Fusion` and `Multi-scale`). Parameters not used in the current mode become inactive.
+- The `background_color` background color as `#RRGGBB`: typed by hand or picked with the color picker below the field; active only in `Color` mode.
 - Transparent (`Alpha`) or solid-color (`Color`) backgrounds and three outputs: `IMAGE`, `MASK`, and `MASK IMAGE`.
 - Bilingual tooltips for every parameter: English text, a separator, then Russian text.
 

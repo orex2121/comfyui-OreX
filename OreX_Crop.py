@@ -7,13 +7,20 @@ import random
 import string
 import torch.nn.functional as F
 
+
 class OreXCrop:
     """
     A professional ComfyUI node for interactive high-precision cropping.
     Provides a canvas-based interface for visual selection.
     Inputs are now percentages (0-100).
+
+    Выходы:
+      image      - RGB изображение (3 канала), как раньше
+      mask       - маска (конвенция ComfyUI: 1 = прозрачно)
+      width/height
+      image_rgba - RGBA изображение с сохранённой прозрачностью
     """
-    
+
     @classmethod
     def INPUT_TYPES(s):
         return {
@@ -36,20 +43,52 @@ class OreXCrop:
             }
         }
 
-    RETURN_TYPES = ("IMAGE", "MASK", "INT", "INT")
-    RETURN_NAMES = ("image", "mask", "width", "height")
+    RETURN_TYPES = ("IMAGE", "MASK", "INT", "INT", "IMAGE")
+    RETURN_NAMES = ("image", "mask", "width", "height", "image_rgba")
     FUNCTION = "execute_crop"
     CATEGORY = "OreX/Image"
     OUTPUT_NODE = True
 
-    def execute_crop(self, image: torch.Tensor, crop_left: float, crop_right: float, crop_top: float, crop_bottom: float, 
+    @staticmethod
+    def _resize_nhwc(tensor: torch.Tensor, final_width: int, final_height: int, upscale_method: str) -> torch.Tensor:
+        """Ресайз тензора [B, H, W, C] (любое число каналов) выбранным методом."""
+        cur_h, cur_w = tensor.shape[1], tensor.shape[2]
+        if cur_h == final_height and cur_w == final_width:
+            return tensor
+
+        mode_map = {
+            "nearest-exact": "nearest",
+            "bilinear": "bilinear",
+            "bicubic": "bicubic",
+            "area": "area"
+        }
+        pt_mode = mode_map.get(upscale_method, "bilinear")
+
+        if upscale_method == "lanczos":
+            resized_images = []
+            tensor_cpu = tensor.cpu()
+            for i in range(tensor_cpu.shape[0]):
+                img_np = np.clip(tensor_cpu[i].numpy() * 255.0, 0, 255).astype(np.uint8)
+                pil_img = Image.fromarray(img_np)  # RGB или RGBA
+                resized_pil = pil_img.resize((final_width, final_height), Image.Resampling.LANCZOS)
+                resized_np = np.array(resized_pil).astype(np.float32) / 255.0
+                resized_images.append(torch.from_numpy(resized_np))
+            return torch.stack(resized_images, dim=0).to(tensor.device)
+
+        nchw = tensor.permute(0, 3, 1, 2)
+        align_corners = None if pt_mode in ("area", "nearest") else False
+        resized_nchw = F.interpolate(nchw, size=(final_height, final_width), mode=pt_mode, align_corners=align_corners)
+        # bicubic может давать небольшие выбросы за пределы 0..1
+        return resized_nchw.permute(0, 2, 3, 1).clamp(0.0, 1.0)
+
+    def execute_crop(self, image: torch.Tensor, crop_left: float, crop_right: float, crop_top: float, crop_bottom: float,
                      width: int = 512, height: int = 512, multiplicity: int = 16, **kwargs):
-        
+
         upscale_method = kwargs.get("upscale_method", "bicubic")
         mask = kwargs.get("mask", None)
 
         batch_size, h, w, channels = image.shape
-        
+
         # 1. Convert percentages to pixels
         left_px = int(crop_left / 100.0 * w)
         right_px_from_edge = int(crop_right / 100.0 * w)
@@ -60,11 +99,11 @@ class OreXCrop:
         right = max(left + 1, w - right_px_from_edge)
         top = max(0, min(h - 1, top_px))
         bottom = max(top + 1, h - bottom_px_from_edge)
-        
+
         # 2. Slice image tensor
         cropped_image = image[:, top:bottom, left:right, :]
         current_h, current_w = cropped_image.shape[1], cropped_image.shape[2]
-        
+
         # --- ИНТЕЛЛЕКТУАЛЬНЫЙ РАСЧЕТ ИТОГОВОГО РАЗРЕШЕНИЯ ---
         mult = max(1, int(multiplicity))
         res = kwargs.get("resolution (MP)", 0.0)
@@ -79,13 +118,13 @@ class OreXCrop:
             # Используем виджеты из UI
             target_w = float(width)
             target_h = float(height)
-            
+
             # ЗАЩИТА ОТ ДЕФОРМАЦИИ ПРИ ПЕРВОМ ЗАПУСКЕ
             # Сравниваем реальные пропорции вырезанного куска с тем, что пришло от устаревших виджетов
             if current_h > 0 and target_h > 0:
                 actual_ratio = current_w / current_h
                 widget_ratio = target_w / target_h
-                
+
                 # Если разница пропорций больше 2%, значит UI прислал старые данные от прошлого изображения
                 if abs(actual_ratio - widget_ratio) > 0.02:
                     target_w = float(current_w)
@@ -94,70 +133,79 @@ class OreXCrop:
         # Применяем кратность (multiplicity)
         final_width = max(mult, round(target_w / mult) * mult)
         final_height = max(mult, round(target_h / mult) * mult)
-        
-        # 3. Handle Mask
-        if mask is not None:
-            cropped_mask = mask[:, top:bottom, left:right]
-            if cropped_mask.shape[1] != final_height or cropped_mask.shape[2] != final_width:
-                mask_nchw = cropped_mask.unsqueeze(1)
-                resized_mask_nchw = F.interpolate(mask_nchw, size=(final_height, final_width), mode='bilinear', align_corners=False)
-                cropped_mask = resized_mask_nchw.squeeze(1)
-        else:
-            cropped_mask = torch.ones((batch_size, final_height, final_width), dtype=torch.float32, device=image.device)
-        
-        # 4. Resize Image to Target Dimensions
-        if current_h != final_height or current_w != final_width:
-            target_size = (final_height, final_width)
-            
-            mode_map = {
-                "nearest-exact": "nearest",
-                "bilinear": "bilinear",
-                "bicubic": "bicubic",
-                "area": "area"
-            }
-            
-            pt_mode = mode_map.get(upscale_method, "bilinear")
-            
-            if upscale_method == "lanczos":
-                resized_images = []
-                image_cpu = cropped_image.cpu()
-                for i in range(batch_size):
-                    img_nhwc = image_cpu[i]
-                    img_hwc_np = (img_nhwc.numpy() * 255.0).astype(np.uint8)
-                    pil_img = Image.fromarray(img_hwc_np)
-                    resized_pil = pil_img.resize((final_width, final_height), Image.Resampling.LANCZOS)
-                    resized_np = np.array(resized_pil).astype(np.float32) / 255.0
-                    resized_images.append(torch.from_numpy(resized_np))
-                
-                cropped_image = torch.stack(resized_images, dim=0).to(image.device)
-            else:
-                img_nchw = cropped_image.permute(0, 3, 1, 2)
-                align_corners = None if pt_mode == "area" else False
-                resized_nchw = F.interpolate(img_nchw, size=target_size, mode=pt_mode, align_corners=align_corners)
-                cropped_image = resized_nchw.permute(0, 2, 3, 1)
 
-        # 5. Generate Preview Image
+        # 3. Разделяем RGB и родной альфа-канал (если изображение пришло как RGBA)
+        if channels >= 4:
+            cropped_rgb = cropped_image[..., :3]
+            native_alpha = cropped_image[..., 3]  # [B, H, W], 1 = непрозрачно
+        else:
+            cropped_rgb = cropped_image
+            native_alpha = None
+
+        # 4. Handle Mask (конвенция ComfyUI: 1 = прозрачно)
+        user_mask = None
+        if mask is not None:
+            if mask.dim() == 2:
+                mask = mask.unsqueeze(0)
+            if mask.shape[0] == 1 and batch_size > 1:
+                mask = mask.expand(batch_size, -1, -1)
+            user_mask = mask[:, top:bottom, left:right]
+
+        # Итоговая "прозрачность" в виде маски (1 = прозрачно) до ресайза
+        if user_mask is not None and native_alpha is not None:
+            combined_mask = 1.0 - (native_alpha * (1.0 - user_mask))
+        elif user_mask is not None:
+            combined_mask = user_mask
+        elif native_alpha is not None:
+            combined_mask = 1.0 - native_alpha
+        else:
+            combined_mask = None
+
+        if combined_mask is not None:
+            if combined_mask.shape[1] != final_height or combined_mask.shape[2] != final_width:
+                mask_nchw = combined_mask.unsqueeze(1)
+                resized_mask_nchw = F.interpolate(mask_nchw, size=(final_height, final_width), mode='bilinear', align_corners=False)
+                cropped_mask = resized_mask_nchw.squeeze(1).clamp(0.0, 1.0)
+            else:
+                cropped_mask = combined_mask
+            has_transparency = True
+        else:
+            # Как и раньше: если маски нет, выдаём "единичную" маску
+            cropped_mask = torch.ones((batch_size, final_height, final_width), dtype=torch.float32, device=image.device)
+            has_transparency = False
+
+        # 5. Resize Image to Target Dimensions (только RGB)
+        out_rgb = self._resize_nhwc(cropped_rgb, final_width, final_height, upscale_method)
+
+        # 6. Собираем RGBA: альфа = 1 - mask
+        if has_transparency:
+            out_alpha = (1.0 - cropped_mask).unsqueeze(-1).to(out_rgb.dtype)
+        else:
+            out_alpha = torch.ones((batch_size, final_height, final_width, 1), dtype=out_rgb.dtype, device=out_rgb.device)
+        image_rgba = torch.cat([out_rgb, out_alpha], dim=-1)
+
+        # 7. Generate Preview Image (RGB или RGBA, как у исходника)
         preview_results = []
         preview_tensor = image[0]
         preview_array = 255. * preview_tensor.cpu().numpy()
         preview_img = Image.fromarray(np.clip(preview_array, 0, 255).astype(np.uint8))
-        
+
         MAX_PREVIEW_SIZE = 1024
         preview_scale = 1.0
         if preview_img.width > MAX_PREVIEW_SIZE or preview_img.height > MAX_PREVIEW_SIZE:
             preview_scale = MAX_PREVIEW_SIZE / max(preview_img.width, preview_img.height)
             new_size = (int(preview_img.width * preview_scale), int(preview_img.height * preview_scale))
             preview_img = preview_img.resize(new_size, Image.Resampling.BILINEAR)
-        
-        # 6. Save temp preview
+
+        # 8. Save temp preview
         full_output_folder, filename, counter, subfolder, _ = folder_paths.get_save_image_path(
             "orex_crop_preview", folder_paths.get_temp_directory()
         )
-        
+
         random_suffix = ''.join(random.choices(string.ascii_lowercase + string.digits, k=5))
         preview_filename = f"{filename}_{counter:05}_{random_suffix}.png"
         preview_path = os.path.join(full_output_folder, preview_filename)
-        
+
         preview_img.save(preview_path)
         preview_results.append({
             "filename": preview_filename,
@@ -171,8 +219,9 @@ class OreXCrop:
                 "preview_scale": [preview_scale],
                 "orig_size": [int(w), int(h)]
             },
-            "result": (cropped_image, cropped_mask, final_width, final_height)
+            "result": (out_rgb, cropped_mask, final_width, final_height, image_rgba)
         }
+
 
 NODE_CLASS_MAPPINGS = {"orex Crop": OreXCrop}
 NODE_DISPLAY_NAME_MAPPINGS = {"orex Crop": "🔳Crop (OreX)"}

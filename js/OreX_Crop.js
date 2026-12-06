@@ -830,6 +830,9 @@ app.registerExtension({
             ctx.shadowColor = "black"; ctx.shadowBlur = 4; ctx.fillStyle = "#aaff00"; 
             ctx.fillText(`${outW} × ${outH} px`, cx, ry + rh - 10);
 
+            const outMP = (Number(outW) * Number(outH)) / 1000000;
+            ctx.fillText(`${outMP.toFixed(2)} MP`, cx, ry + rh - 28);
+
             ctx.font = "bold 12px Arial"; ctx.fillStyle = "#00aaff"; 
             const imgW = node.properties.actualImageWidth || 1, imgH = node.properties.actualImageHeight || 1;
 

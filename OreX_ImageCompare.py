@@ -178,7 +178,10 @@ class OreXImageCompare:
             }
         }
 
-    RETURN_TYPES = ()
+    # Сквозные выходы: входные изображения отдаются дальше без изменений
+    # (удобно для байпаса узла и для вставки «в разрыв» цепочки).
+    RETURN_TYPES = ("IMAGE", "IMAGE")
+    RETURN_NAMES = ("image_1", "image_2")
     FUNCTION = "compare_images"
     CATEGORY = "OreX/Image"
     OUTPUT_NODE = True
@@ -246,7 +249,9 @@ class OreXImageCompare:
                 # Прокидываем путь на фронтенд, чтобы кнопка "Сохранить" знала,
                 # куда писать — путь известен только во время выполнения графа.
                 "output_path": [output_path or ""]
-            }
+            },
+            # Сквозная передача входов (None, если вход не подключён)
+            "result": (image_1, image_2)
         }
 
 
