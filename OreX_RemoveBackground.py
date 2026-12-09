@@ -65,7 +65,7 @@ MODEL_URLS = {
 }
 
 NODE_KEY = "orex Remove Background"
-NODE_DISPLAY_NAME = "🪄 Remove Background (OreX)"
+NODE_DISPLAY_NAME = "🪄 Remove Background (OreX) [устарел]"
 NODE_CATEGORY = "OreX/Image"
 
 LOG_PREFIX = "[OreX RemoveBackground]"
@@ -202,6 +202,8 @@ class OreX_RemoveBackground:
     FUNCTION = "run"
     CATEGORY = NODE_CATEGORY
     DESCRIPTION = (
+        "УСТАРЕЛ: используйте «🪄 Remove Background RMBG 2.0 Int8 (OreX)». / "
+        "DEPRECATED: use \"🪄 Remove Background RMBG 2.0 Int8 (OreX)\".\n\n"
         "Удаляет фон с помощью BiRefNet одним узлом. Модель скачивается один раз при "
         "первом запуске в ComfyUI/models/background_removal. / "
         "Removes the background with BiRefNet in a single node. The model is downloaded "

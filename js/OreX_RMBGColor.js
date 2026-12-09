@@ -27,7 +27,7 @@ import { app } from "../../scripts/app.js";
 
 // Nodes with a `background_color` text field / узлы с полем `background_color`
 const NODE_CLASSES = new Set([
-    "OreX RMBG 3.0", "OreX RMBG Int8", "orex Remove Background", "OreX Remove Background Unified",
+    "OreX RMBG 3.0", "OreX RMBG Int8", "OreX Remove Background Unified",
 ]);
 const WIDGET_NAME = "background_color";
 

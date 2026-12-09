@@ -53,7 +53,7 @@
 `29.` [🎭 Mask Selection — OreX (Олег К.)](#ru-29-mask-selection)  
 `30.` [⛓️‍💥 Image Tile Split — OreX (Олег К.)](#ru-30-image-tile-split)  
 `31.` [⛓️‍💥 Image Tile Stitch — OreX (Олег К.)](#ru-31-image-tile-stitch)  
-`32.` [🪄 Remove Background — PaBoKor (Павел К.)](#ru-32-remove-background)  
+`32.` [🪄 Remove Background (устарел) — PaBoKor (Павел К.)](#ru-32-remove-background)  
 `33.` [⚙️ KSampler Config — OreX (Олег К.)](#ru-33-ksampler-config)  
 `34.` [🪄 Remove Background RMBG 2.0 Int8 — OreX (Олег К.)](#ru-34-remove-background-rmbg-20-int8)  
 `35.` [🪄 Remove Background RMBG 3.0 — OreX (Олег К.)](#ru-35-remove-background-rmbg-30)  
@@ -546,8 +546,10 @@ AI-ретушь кожи через модель ModelScope (`damo/cv_unet_skin_
 - Один выход `image` без дополнительного UI-выхода.
 
 <a id="ru-32-remove-background"></a>
-#### 32. 🪄 Remove Background
+#### 32. 🪄 Remove Background (устарел)
 Автор: PaBoKor (Павел К.)
+
+> ⚠️ **Узел устарел.** Для новых workflow используйте [🪄 Remove Background RMBG 2.0 Int8](#ru-34-remove-background-rmbg-20-int8): он работает с теми же моделями (`birefnet`, `lucida`) и дополнительно умеет настраивать маску, очищать цвет переднего плана и заливать фон цветом. Этот узел оставлен для совместимости со старыми workflow и может быть удалён в будущих версиях.
 
 Удаляет фон одним узлом на основе BiRefNet. Заменяет цепочку стандартных узлов ComfyUI: Load Background Removal Model → Remove Background → Invert Mask → Join Image with Alpha.
 
@@ -579,17 +581,25 @@ AI-ретушь кожи через модель ModelScope (`damo/cv_unet_skin_
 #### 34. 🪄 Remove Background RMBG 2.0 Int8
 Автор: OreX (Олег К.)
 
-Удаляет фон с помощью компактной INT8-версии RMBG-2.0 и позволяет сразу получить изображение с прозрачным или цветным фоном, маску и визуализацию маски.
+Универсальный узел удаления фона: компактная INT8-версия RMBG-2.0, BiRefNet, lucida и любые другие совместимые модели из `ComfyUI/models/background_removal/`. Сразу возвращает изображение с прозрачным или цветным фоном, маску и визуализацию маски. Заменяет устаревший узел [🪄 Remove Background](#ru-32-remove-background).
 
 **Узел поддерживает:**
-- Автоматическую загрузку `rmbg-2.0-int8.safetensors` из репозитория [OreX/Models2](https://huggingface.co/OreX/Models2/blob/main/RMBG/rmbg-2.0-int8.safetensors), только если модель отсутствует в `ComfyUI/models/background_removal/`.
-- Немедленную загрузку локальной модели без обращения к сети, если файл уже находится в папке моделей.
+- Выбор модели в списке `model`: `RMBG-2.0` (файл `rmbg-2.0-int8.safetensors`; под таким названием узел работал и раньше, поэтому старые workflow открываются без изменений), `birefnet.safetensors`, `lucida.safetensors` и любые другие файлы из `ComfyUI/models/background_removal/` (с учётом `extra_model_paths.yaml`).
+- Автоматическое определение сжатых INT8-чекпойнтов (в файле есть тензоры `*.__orex_int8_scale`): веса распаковываются при загрузке, обычные модели загружаются как есть. INT8 уменьшает размер файла на диске; в памяти распакованная модель работает так же, как обычная (fp32), поэтому выигрыша по VRAM и скорости нет.
+- Автоматическую загрузку отсутствующих моделей `RMBG-2.0` (из репозитория [OreX/Models2](https://huggingface.co/OreX/Models2/blob/main/RMBG/rmbg-2.0-int8.safetensors)), `birefnet` и `lucida` при первом запуске в `ComfyUI/models/background_removal/`. Если файл уже лежит в папке моделей, он загружается без обращения к сети.
 - Понятное сообщение об ошибке со ссылкой для ручного скачивания и ожидаемым путём к файлу, если ресурс недоступен.
-- Обработку батча изображений и кэширование модели между запусками; параметр `unload_model` освобождает модель после выполнения.
-- Настройку `sensitivity`, разрешения обработки `process_res`, размытия `mask_blur`, смещения границы `mask_offset`, инвертирования маски и уточнения переднего плана.
-- Два режима фона: `Alpha` для прозрачности и `Color` для заливки цветом `background_color`.
-- Три выхода: `IMAGE`, `MASK` и `MASK IMAGE`.
+- Обработку батча изображений и кэширование модели между запусками; параметр `unload_model` выгружает модель из памяти ComfyUI после выполнения.
+- Настройку `sensitivity`, разрешения обработки `process_res` (1024 соответствует стандартному узлу Remove Background), размытия `mask_blur`, смещения границы `mask_offset` и инвертирования маски `invert_output`.
+- Очистку цвета переднего плана на полупрозрачных краях через список `refine_foreground`: `Off` (без изменений), `Multiply` (умножение RGB на маску; только для режима `Alpha` — в режиме `Color` композит уже умножает на маску, поэтому результат такой же, как у `Off`), `Blur-Fusion` (оценка настоящего цвета объекта по размытым соседям; лучше для вуали, тюля и стекла) и `Multi-scale` (цвет берётся только у почти непрозрачных пикселей и распространяется наружу; лучше для волос и шерсти). Для `Blur-Fusion` и `Multi-scale` в режиме `Alpha` RGB отдаётся без умножения на прозрачность, в режиме `Color` композитинг считается как `F·α + цвет·(1−α)`.
+- Параметры очистки цвета: `fg_radius` и `fg_iterations` (только для `Blur-Fusion`), `fg_confidence` (для `Blur-Fusion` и `Multi-scale`). Параметры, не используемые в текущем режиме, становятся неактивными.
+- Цвет фона `background_color` в формате `#RRGGBB`: вводится вручную или выбирается палитрой под полем; активен только в режиме `Color`.
+- Прозрачный (`Alpha`) или однотонный (`Color`) фон и три выхода: `IMAGE`, `MASK` и `MASK IMAGE`.
 - Двуязычные подсказки для каждого параметра: английский текст, разделитель и русский текст.
+
+**Чем отличаются модели:**
+- **RMBG-2.0** — компактная INT8-версия RMBG-2.0 в сборке OreX.
+- **birefnet.safetensors** — универсальная модель BiRefNet в сборке Comfy-Org: люди, волосы, шерсть, предметы, животные.
+- **lucida.safetensors** — дообученная версия BiRefNet_HR (автор egeorcun, лицензия MIT). По описанию автора, лучше справляется со сложными случаями: прозрачные материалы (стекло), текст и логотипы, иллюстрации, камуфляж. Файл заметно крупнее (885 МБ).
 
 <a id="ru-35-remove-background-rmbg-30"></a>
 #### 35. 🪄 Remove Background RMBG 3.0
@@ -606,7 +616,7 @@ AI-ретушь кожи через модель ModelScope (`damo/cv_unet_skin_
 - Редактируемый `prompt` с официальной инструкцией RMBG-3.0 по умолчанию; negative conditioning всегда остаётся пустым, как в официальной конфигурации.
 - Обработку каждого изображения в батче отдельно.
 - Управление `seed`, `sensitivity`, `mask_blur`, `mask_offset`, инвертированием маски и выгрузкой модели из памяти.
-- Очистку цвета переднего плана на полупрозрачных краях через список `refine_foreground`: `Off` (без изменений), `Multiply` (умножение RGB на маску), `Blur-Fusion` (оценка настоящего цвета объекта по размытым соседям; лучше для вуали, тюля и стекла) и `Multi-scale` (цвет берётся только у почти непрозрачных пикселей и распространяется наружу; лучше для волос и шерсти). Для `Blur-Fusion` и `Multi-scale` в режиме `Alpha` RGB отдаётся без умножения на прозрачность, в режиме `Color` композитинг считается как `F·α + цвет·(1−α)`.
+- Очистку цвета переднего плана на полупрозрачных краях через список `refine_foreground`: `Off` (без изменений), `Multiply` (умножение RGB на маску; только для режима `Alpha` — в режиме `Color` композит уже умножает на маску, поэтому результат такой же, как у `Off`), `Blur-Fusion` (оценка настоящего цвета объекта по размытым соседям; лучше для вуали, тюля и стекла) и `Multi-scale` (цвет берётся только у почти непрозрачных пикселей и распространяется наружу; лучше для волос и шерсти). Для `Blur-Fusion` и `Multi-scale` в режиме `Alpha` RGB отдаётся без умножения на прозрачность, в режиме `Color` композитинг считается как `F·α + цвет·(1−α)`.
 - Параметры очистки цвета: `fg_radius` и `fg_iterations` (только для `Blur-Fusion`), `fg_confidence` (для `Blur-Fusion` и `Multi-scale`). Параметры, не используемые в текущем режиме, становятся неактивными.
 - Цвет фона `background_color` в формате `#RRGGBB`: вводится вручную или выбирается палитрой под полем; активен только в режиме `Color`.
 - Прозрачный (`Alpha`) или однотонный (`Color`) фон и три выхода: `IMAGE`, `MASK`, `MASK IMAGE`.
@@ -726,7 +736,7 @@ You can support this project via this link: ❤️❤️❤️ **[D O N A T](htt
 `29.` [🎭 Mask Selection — OreX (Oleg K.)](#en-29-mask-selection)  
 `30.` [⛓️‍💥 Image Tile Split — OreX (Oleg K.)](#en-30-image-tile-split)  
 `31.` [⛓️‍💥 Image Tile Stitch — OreX (Oleg K.)](#en-31-image-tile-stitch)  
-`32.` [🪄 Remove Background — PaBoKor (Pavel K.)](#en-32-remove-background)  
+`32.` [🪄 Remove Background (deprecated) — PaBoKor (Pavel K.)](#en-32-remove-background)  
 `33.` [⚙️ KSampler Config — OreX (Oleg K.)](#en-33-ksampler-config)  
 `34.` [🪄 Remove Background RMBG 2.0 Int8 — OreX (Oleg K.)](#en-34-remove-background-rmbg-20-int8)  
 `35.` [🪄 Remove Background RMBG 3.0 — OreX (Oleg K.)](#en-35-remove-background-rmbg-30)  
@@ -1219,8 +1229,10 @@ Reassembles processed tiles from **⛓️‍💥 Image Tile Split** into one ima
 - A single `image` output with no additional UI output.
 
 <a id="en-32-remove-background"></a>
-#### 32. 🪄 Remove Background
+#### 32. 🪄 Remove Background (deprecated)
 Author: PaBoKor (Pavel K.)
+
+> ⚠️ **This node is deprecated.** For new workflows use [🪄 Remove Background RMBG 2.0 Int8](#en-34-remove-background-rmbg-20-int8): it works with the same models (`birefnet`, `lucida`) and additionally offers matte adjustments, foreground color cleanup and a solid-color background. This node is kept for compatibility with old workflows and may be removed in future versions.
 
 Removes the background in a single node, based on BiRefNet. Replaces a chain of stock ComfyUI nodes: Load Background Removal Model → Remove Background → Invert Mask → Join Image with Alpha.
 
@@ -1252,17 +1264,25 @@ Gathers the main sampler settings in a single node and passes them on as separat
 #### 34. 🪄 Remove Background RMBG 2.0 Int8
 Author: OreX (Oleg K.)
 
-Removes backgrounds with a compact INT8 version of RMBG-2.0 and returns an image with either a transparent or solid-color background, a mask, and a mask visualization.
+A universal background removal node: the compact INT8 version of RMBG-2.0, BiRefNet, lucida and any other compatible model from `ComfyUI/models/background_removal/`. Returns an image with either a transparent or solid-color background, a mask, and a mask visualization. Replaces the deprecated [🪄 Remove Background](#en-32-remove-background) node.
 
 **The node supports:**
-- Automatic download of `rmbg-2.0-int8.safetensors` from [OreX/Models2](https://huggingface.co/OreX/Models2/blob/main/RMBG/rmbg-2.0-int8.safetensors), only when the model is absent from `ComfyUI/models/background_removal/`.
-- Immediate local loading without a network request when the model file is already present.
+- Model selection from the `model` list: `RMBG-2.0` (the file `rmbg-2.0-int8.safetensors`; the node has always used this name, so old workflows open unchanged), `birefnet.safetensors`, `lucida.safetensors`, and any other file from `ComfyUI/models/background_removal/` (`extra_model_paths.yaml` is respected).
+- Automatic detection of compact INT8 checkpoints (the file contains `*.__orex_int8_scale` tensors): the weights are dequantized on load, while regular models are loaded as is. INT8 reduces the file size on disk; in memory the dequantized model runs like a regular one (fp32), so there is no VRAM or speed gain.
+- Automatic download of missing `RMBG-2.0` (from [OreX/Models2](https://huggingface.co/OreX/Models2/blob/main/RMBG/rmbg-2.0-int8.safetensors)), `birefnet` and `lucida` models on first run into `ComfyUI/models/background_removal/`. If the file is already in the models folder, it is loaded without a network request.
 - A clear error containing the manual download link and expected destination path when the resource is unavailable.
-- Image batch processing and model caching between runs; `unload_model` releases the model after execution.
-- Controls for `sensitivity`, processing resolution `process_res`, mask blur `mask_blur`, edge offset `mask_offset`, mask inversion, and foreground refinement.
-- Two background modes: `Alpha` for transparency and `Color` for a solid `background_color`.
-- Three outputs: `IMAGE`, `MASK`, and `MASK IMAGE`.
+- Image batch processing and model caching between runs; `unload_model` releases the model from ComfyUI's memory after execution.
+- Controls for `sensitivity`, processing resolution `process_res` (1024 matches the stock Remove Background node), mask blur `mask_blur`, edge offset `mask_offset`, and mask inversion `invert_output`.
+- Foreground color cleanup on semi-transparent edges through the `refine_foreground` list: `Off` (no change), `Multiply` (RGB multiplied by the matte; `Alpha` mode only — in `Color` mode the composite already multiplies by the matte, so the result matches `Off`), `Blur-Fusion` (estimates the real object color from blurred neighbors; better for veils, tulle and glass) and `Multi-scale` (takes colors only from nearly opaque pixels and spreads them outward; better for hair and fur). With `Blur-Fusion` and `Multi-scale`, RGB in `Alpha` mode is output without being multiplied by transparency, and in `Color` mode the result is `F·α + color·(1−α)`.
+- Cleanup parameters: `fg_radius` and `fg_iterations` (`Blur-Fusion` only), `fg_confidence` (`Blur-Fusion` and `Multi-scale`). Parameters not used in the current mode become inactive.
+- The `background_color` background color as `#RRGGBB`: typed by hand or picked with the color picker below the field; active only in `Color` mode.
+- Transparent (`Alpha`) or solid-color (`Color`) backgrounds and three outputs: `IMAGE`, `MASK`, and `MASK IMAGE`.
 - Bilingual tooltips for every parameter: English text, a separator, then Russian text.
+
+**How the models differ:**
+- **RMBG-2.0** — the compact INT8 version of RMBG-2.0, packaged by OreX.
+- **birefnet.safetensors** — the general-purpose BiRefNet model as packaged by Comfy-Org: people, hair, fur, objects, animals.
+- **lucida.safetensors** — a fine-tuned BiRefNet_HR (author: egeorcun, MIT license). Per the author, it handles difficult cases better: transparent materials (glass), text and logos, illustrations, camouflage. The file is noticeably larger (885 MB).
 
 <a id="en-35-remove-background-rmbg-30"></a>
 #### 35. 🪄 Remove Background RMBG 3.0
@@ -1279,7 +1299,7 @@ Removes backgrounds with the generative RMBG-3.0 model. The node reuses already 
 - An editable `prompt` containing the official RMBG-3.0 instruction by default; negative conditioning always remains empty, matching the official configuration.
 - Independent processing of every image in a batch.
 - Controls for `seed`, `sensitivity`, `mask_blur`, `mask_offset`, mask inversion, and unloading the model from memory.
-- Foreground color cleanup on semi-transparent edges through the `refine_foreground` list: `Off` (no change), `Multiply` (RGB multiplied by the matte), `Blur-Fusion` (estimates the real object color from blurred neighbors; better for veils, tulle and glass) and `Multi-scale` (takes colors only from nearly opaque pixels and spreads them outward; better for hair and fur). With `Blur-Fusion` and `Multi-scale`, RGB in `Alpha` mode is output without being multiplied by transparency, and in `Color` mode the result is `F·α + color·(1−α)`.
+- Foreground color cleanup on semi-transparent edges through the `refine_foreground` list: `Off` (no change), `Multiply` (RGB multiplied by the matte; `Alpha` mode only — in `Color` mode the composite already multiplies by the matte, so the result matches `Off`), `Blur-Fusion` (estimates the real object color from blurred neighbors; better for veils, tulle and glass) and `Multi-scale` (takes colors only from nearly opaque pixels and spreads them outward; better for hair and fur). With `Blur-Fusion` and `Multi-scale`, RGB in `Alpha` mode is output without being multiplied by transparency, and in `Color` mode the result is `F·α + color·(1−α)`.
 - Cleanup parameters: `fg_radius` and `fg_iterations` (`Blur-Fusion` only), `fg_confidence` (`Blur-Fusion` and `Multi-scale`). Parameters not used in the current mode become inactive.
 - The `background_color` background color as `#RRGGBB`: typed by hand or picked with the color picker below the field; active only in `Color` mode.
 - Transparent (`Alpha`) or solid-color (`Color`) backgrounds and three outputs: `IMAGE`, `MASK`, and `MASK IMAGE`.
