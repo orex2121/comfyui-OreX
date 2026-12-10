@@ -59,9 +59,15 @@
 `35.` [🪄 Remove Background RMBG 3.0 — OreX (Олег К.)](#ru-35-remove-background-rmbg-30)  
 `36.` [🎬 RelayVSR Auto Chunked (OreX) — OreX (Олег К.)](#ru-36-relayvsr-auto-chunked)  
 `37.` [🎬 Load Video (OreX) — OreX (Олег К.)](#ru-37-load-video-orex)  
+[38. Редактор тегов Drama 3](#ru-38-drama3)  
 `+` [🧰 Экспорт/импорт workflow как изображения](#ru-extra-workflow-image)  
 
 ### 📝 Описание узлов
+
+<a id="ru-38-drama3"></a>
+#### 38. Редактор тегов Drama 3
+
+Категория **OreX/Prompt**. Подключите выход **text (STRING)** к входу текста в узле синтеза. Щёлкните тег для вставки у курсора. Выделите слова для парных тегов шёпота, замедления и акцента. Цвет обозначает тип тега, при наведении появляется перевод. **Hide / Show** переключает палитру, **?** открывает справку.
 
 <a id="ru-1-advanced-video-load"></a>
 #### 1. 🎬 Advanced Video Load
@@ -742,9 +748,15 @@ You can support this project via this link: ❤️❤️❤️ **[D O N A T](htt
 `35.` [🪄 Remove Background RMBG 3.0 — OreX (Oleg K.)](#en-35-remove-background-rmbg-30)  
 `36.` [🎬 RelayVSR Auto Chunked (OreX) — OreX (Oleg K.)](#en-36-relayvsr-auto-chunked)  
 `37.` [🎬 Load Video (OreX) — OreX (Oleg K.)](#en-37-load-video-orex)  
+[38. Drama 3 Tag Editor](#en-38-drama3)  
 `+` [🧰 Workflow image export/import](#en-extra-workflow-image)  
 
 ### 📝 Node descriptions
+
+<a id="en-38-drama3"></a>
+#### 38. Drama 3 Tag Editor
+
+In **OreX/Prompt**, connect the **text (STRING)** output to a speech synthesis node. Click a tag to insert it at the caret, or select words to wrap them in whisper, slow or emphasis tags. Buttons and text use matching category colors. Hover for a Russian translation, use **Hide / Show** to toggle the palette, and **?** for help.
 
 <a id="en-1-advanced-video-load"></a>
 #### 1. 🎬 Advanced Video Load
