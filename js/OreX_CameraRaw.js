@@ -23,6 +23,34 @@ const CURSOR_EYEDROPPER = `url("data:image/svg+xml,${encodeURIComponent(CURSOR_E
 // и для canvas-тултипа в компактном виде узла (name сопоставляется с
 // widget.name — реальным именем инпута из INPUT_TYPES), и для тултипов
 // в полноэкранном редакторе (по conf.label, который равен тому же имени).
+// Стили панели ползунков с числовыми окошками на самом узле
+// (отдельно от стилей полноэкранного редактора).
+function ensureCrNodePanelStyles() {
+    if (document.getElementById("orex-cr-node-panel-css")) return;
+    const st = document.createElement("style");
+    st.id = "orex-cr-node-panel-css";
+    st.textContent = `
+        .orex-crn-panel { box-sizing: border-box; width: 100%; padding: 2px 4px; overflow: hidden;
+            display: flex; flex-direction: column; font-family: var(--comfy-font-family, sans-serif); user-select: none; }
+        .orex-crn-row { display: flex; align-items: center; gap: 6px; height: 22px; flex: 0 0 22px;
+            padding: 0 2px; border-radius: 3px; }
+        .orex-crn-row:hover { background: rgba(255,255,255,0.05); }
+        .orex-crn-label { flex: 0 0 78px; color: #bbb; font-size: 11px; white-space: nowrap;
+            overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+        .orex-crn-slider { flex: 1 1 auto; min-width: 20px; margin: 0; height: 10px; cursor: pointer; accent-color: #33789a; }
+        .orex-crn-num { flex: 0 0 48px; width: 48px; box-sizing: border-box; background: #000; color: #fff;
+            border: 1px solid #444; border-radius: 3px; padding: 2px 3px; font-size: 11px;
+            font-family: var(--comfy-font-family, monospace); text-align: center; outline: none;
+            -moz-appearance: textfield; appearance: textfield; }
+        .orex-crn-num::-webkit-outer-spin-button,
+        .orex-crn-num::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+        .orex-crn-num:focus { border-color: #33789a; }
+        .orex-crn-sep { flex: 0 0 7px; height: 7px; box-sizing: border-box;
+            background: linear-gradient(#333, #333) center / 100% 1px no-repeat; }
+    `;
+    document.head.appendChild(st);
+}
+
 const CR_HELP_DESCRIPTIONS = [
     { name: 'Exposure', icon: '☀️',
         desc: 'Shifts overall brightness by scaling in linear light — like adjusting aperture/shutter on a camera.',
@@ -213,6 +241,15 @@ function getUpstreamImageSrc(node, depth = 0) {
                 }
             }
         }
+
+        // ВАЖНО: для самого узла Camera Raw (depth 0) собственные выходы и
+        // node.imgs как источник ИСХОДНИКА брать нельзя: туда мы сами
+        // подставляем отфильтрованный blob живого превью. Иначе фильтры
+        // накладываются на уже отфильтрованную картинку по кругу (белая
+        // картинка и мигание, когда выше стоит узел без собственного
+        // превью, например VAEDecode). Исходник самого узла приходит
+        // через onExecuted (Python отдаёт превью оригинала).
+        if (depth === 0) return null;
 
         const output = app.node_outputs?.[node.id];
         if (output) {
@@ -416,6 +453,7 @@ app.registerExtension({
                         }
                     }
                     this.crIsRestoring = false;
+                    if (this.crSyncPanel) this.crSyncPanel();
                     if (this.triggerLivePreview) this.triggerLivePreview();
                 };
 
@@ -460,6 +498,9 @@ app.registerExtension({
                 const hideOurWidgets = () => {
                     if (!this.widgets) return;
                     const hiddenWidgets = ["HSL Active", "HSL Data", "Curve Active", "Curve Data"];
+                    // Нативные слайдеры прячем только если панель с числовыми
+                    // окошками успешно построена (иначе остаются как есть).
+                    if (this.crPanelOk && this.crPanelSliderNames) hiddenWidgets.push(...this.crPanelSliderNames);
                     for (const w of this.widgets) {
                         if (hiddenWidgets.includes(w.name)) {
                             w.type = "hidden";
@@ -469,6 +510,157 @@ app.registerExtension({
                             w.draw = function() { return false; }; 
                         }
                     }
+                };
+
+                // ===== Панель ползунков с числовыми окошками прямо на узле =====
+                // Один DOM-виджет заменяет 17 нативных слайдеров (они остаются
+                // в списке виджетов скрытыми и по-прежнему хранят значения —
+                // сохранение схем и передача в Python не меняются).
+                const CR_PANEL_GROUPS = [
+                    ["Exposure", "Contrast", "Highlights", "Shadows", "Whites", "Blacks"],
+                    ["Temperature", "Tint", "Colorfulness", "Saturation"],
+                    ["Texture", "Clarity", "Dehaze", "Grain"],
+                    ["Sharpening", "Gaussian Blur", "Vignette"]
+                ];
+                const CR_ROW_H = 22, CR_SEP_H = 7, CR_PAD_V = 4;
+
+                const buildInlinePanel = () => {
+                    if (typeof this.addDOMWidget !== "function" || !this.widgets) return false;
+                    ensureCrNodePanelStyles();
+
+                    const root = document.createElement("div");
+                    root.className = "orex-crn-panel";
+                    const rows = [];
+                    let sepCount = 0;
+
+                    CR_PANEL_GROUPS.forEach((group) => {
+                        const present = group.filter(n => this.widgets.find(w => w && w.name === n));
+                        if (!present.length) return;
+                        if (rows.length > 0) {
+                            const sep = document.createElement("div");
+                            sep.className = "orex-crn-sep";
+                            root.appendChild(sep);
+                            sepCount++;
+                        }
+                        present.forEach((name) => {
+                            const w = this.widgets.find(x => x && x.name === name);
+                            const min = (w.options && typeof w.options.min === "number") ? w.options.min : -150;
+                            const max = (w.options && typeof w.options.max === "number") ? w.options.max : 150;
+
+                            const row = document.createElement("div");
+                            row.className = "orex-crn-row";
+
+                            const label = document.createElement("span");
+                            label.className = "orex-crn-label";
+                            label.textContent = name;
+                            const help = CR_HELP_DESCRIPTIONS.find(h => h.name === name);
+                            label.title = help
+                                ? `${help.icon || "💡"} ${name}\nEN: ${help.desc}\nRU: ${help.ru_desc}\n\n(двойной клик — сброс в 0)`
+                                : `${name}\n(двойной клик — сброс в 0)`;
+
+                            const sEl = document.createElement("input");
+                            sEl.type = "range"; sEl.className = "orex-crn-slider";
+                            sEl.min = min; sEl.max = max; sEl.step = 1; sEl.value = w.value ?? 0;
+
+                            const iEl = document.createElement("input");
+                            iEl.type = "number"; iEl.className = "orex-crn-num";
+                            iEl.min = min; iEl.max = max; iEl.step = 1; iEl.value = w.value ?? 0;
+
+                            // Записывает значение в нативный виджет (источник правды).
+                            // normalize=true — финальный ввод (потеря фокуса/Enter/слайдер):
+                            // поле приводится к допустимому целому. normalize=false —
+                            // набор с клавиатуры: применяем на лету, текст не трогаем.
+                            const commit = (raw, normalize) => {
+                                let v = parseInt(raw, 10);
+                                if (isNaN(v)) {
+                                    if (!normalize) return;
+                                    v = 0;
+                                }
+                                v = Math.max(min, Math.min(max, v));
+                                if (w.value !== v) {
+                                    w.value = v;
+                                    try {
+                                        if (typeof w.callback === "function") w.callback(v, app.canvas, this, [0, 0], null);
+                                    } catch (e) { /* callback не критичен */ }
+                                }
+                                if (String(sEl.value) !== String(v)) sEl.value = v;
+                                if (normalize) iEl.value = v;
+                                this.setDirtyCanvas(true, true);
+                            };
+
+                            sEl.addEventListener("input", () => commit(sEl.value, true));
+                            iEl.addEventListener("input", () => commit(iEl.value, false));
+                            iEl.addEventListener("change", () => commit(iEl.value, true));
+                            iEl.addEventListener("keydown", (e) => {
+                                if (e.key === "Enter" || e.key === "Escape") { iEl.blur(); }
+                            });
+                            const doReset = () => commit(0, true);
+                            sEl.addEventListener("dblclick", doReset);
+                            label.addEventListener("dblclick", doReset);
+
+                            row.append(label, sEl, iEl);
+                            root.appendChild(row);
+                            rows.push({ w, sEl, iEl });
+                        });
+                    });
+
+                    if (!rows.length) return false;
+
+                    // Обычные клавиши в окошках не должны долетать до горячих клавиш
+                    // ComfyUI/холста (Delete/Backspace и т.п.). Сочетания с Ctrl/Alt/Meta
+                    // (например Ctrl+Enter — запуск) пропускаем как есть.
+                    const stopPlainKeys = (e) => {
+                        if (!(e.ctrlKey || e.metaKey || e.altKey)) e.stopPropagation();
+                    };
+                    root.addEventListener("keydown", stopPlainKeys);
+                    root.addEventListener("keyup", stopPlainKeys);
+                    root.addEventListener("keypress", stopPlainKeys);
+
+                    // Синхронизация нативные виджеты -> окошки (Undo/Redo, Reset,
+                    // загрузка схемы, Save Settings из полноэкранного редактора).
+                    this.crSyncPanel = () => {
+                        for (const r of rows) {
+                            const vs = String(r.w.value ?? 0);
+                            if (r.sEl.value !== vs) r.sEl.value = vs;
+                            if (document.activeElement !== r.iEl && r.iEl.value !== vs) r.iEl.value = vs;
+                        }
+                    };
+
+                    const H = rows.length * CR_ROW_H + sepCount * CR_SEP_H + CR_PAD_V;
+                    const domW = this.addDOMWidget("cr_sliders", "cr_sliders", root, {
+                        serialize: false,
+                        hideOnZoom: false,
+                        getMinHeight: () => H,
+                        getMaxHeight: () => H,
+                        getHeight: () => H
+                    });
+                    if (!domW) return false;
+                    // Служебный виджет: не должен попадать ни в prompt, ни в widgets_values.
+                    try {
+                        domW.serialize = false;
+                        if (domW.options) domW.options.serialize = false;
+                    } catch (e) { /* не критично */ }
+
+                    this.crPanelSliderNames = rows.map(r => r.w.name);
+                    this.crPanelOk = true;
+                    return true;
+                };
+
+                try {
+                    buildInlinePanel();
+                } catch (err) {
+                    // Если что-то пошло не так — остаются обычные нативные слайдеры.
+                    console.warn("OreX_CameraRaw: не удалось построить панель с числовыми окошками:", err);
+                    this.crPanelOk = false;
+                }
+
+                // Подгоняет размер узла под виджеты. Ширина только растёт
+                // (чтобы не сбрасывать растянутый пользователем узел) и не
+                // меньше 280, когда есть панель с окошками.
+                const fitSize = () => {
+                    const sz = this.computeSize();
+                    const w = Math.max(sz[0], (this.size && this.size[0]) || 0, this.crPanelOk ? 280 : 0);
+                    this.setSize([w, sz[1]]);
                 };
 
                 // Кастомный виджет с кнопками
@@ -560,12 +752,13 @@ app.registerExtension({
                     this.widgets.push(editorBtn);
 
                     hideOurWidgets();
-                    this.setSize(this.computeSize());
+                    fitSize();
                 }
 
                 setTimeout(() => {
                     hideOurWidgets(); // Делаем контрольный вызов на случай, если ComfyUI перестроил виджеты
-                    this.setSize(this.computeSize());
+                    fitSize();
+                    if (this.crSyncPanel) this.crSyncPanel();
                     
                     this.crLastStateStr = JSON.stringify(this.gatherState());
                     this.saveHistory(true);
@@ -702,6 +895,7 @@ app.registerExtension({
                 if (onConfigure) onConfigure.apply(this, arguments);
                 if (this.widgets) {
                     const hiddenWidgets = ["HSL Active", "HSL Data", "Curve Active", "Curve Data"];
+                    if (this.crPanelOk && this.crPanelSliderNames) hiddenWidgets.push(...this.crPanelSliderNames);
                     for (const w of this.widgets) {
                         if (hiddenWidgets.includes(w.name)) {
                             w.type = "hidden";
@@ -853,6 +1047,7 @@ app.registerExtension({
                 if (onDrawBackground) onDrawBackground.apply(this, arguments);
 
                 if (this._crUpdateHoverTooltip) this._crUpdateHoverTooltip();
+                if (this.crSyncPanel) this.crSyncPanel();
 
                 // Живое обновление источника изображения без нажатия Run:
                 // следим за картинкой в узле, подключённом ко входу "image"
@@ -860,7 +1055,7 @@ app.registerExtension({
                 // или переподключается сам провод, подхватываем новую
                 // картинку и сразу пересчитываем превью с текущими настройками.
                 const upstreamSrc = getUpstreamImageSrc(this);
-                if (upstreamSrc && upstreamSrc !== this.crLastUpstreamSrc) {
+                if (upstreamSrc && upstreamSrc !== this.crLastUpstreamSrc && upstreamSrc !== this.crLiveBlobUrl) {
                     this.crLastUpstreamSrc = upstreamSrc;
                     this.crOrigImgSrc = upstreamSrc;
                     if (this.triggerLivePreview) this.triggerLivePreview();
@@ -1006,6 +1201,9 @@ export function openOreX_CameraRawEditor(node) {
             .orex-cr-panel::-webkit-scrollbar-track { background: transparent; }
             .orex-cr-panel::-webkit-scrollbar-thumb { background: #444; border-radius: 3px; }
             .orex-cr-panel::-webkit-scrollbar-thumb:hover { background: #666; }
+            .orex-num { -moz-appearance: textfield; appearance: textfield; }
+            .orex-num::-webkit-outer-spin-button,
+            .orex-num::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
         `;
         document.head.appendChild(style);
     }
@@ -1199,6 +1397,18 @@ export function openOreX_CameraRawEditor(node) {
         updateHistoryBtns();
     };
 
+    // Переносит значения из state в DOM-ползунки и числовые поля.
+    // Используется и в Undo/Redo, и в Reset — иначе после сброса
+    // картинка меняется, а движки остаются на старых местах.
+    const syncCrInputsFromState = () => {
+        for (const key in state) {
+            const iEl = document.getElementById(`cr_input_${key}`);
+            const sEl = document.getElementById(`cr_slider_${key}`);
+            if (iEl) iEl.value = state[key];
+            if (sEl) sEl.value = state[key];
+        }
+    };
+
     const applyHistoryState = (idx) => {
         if (idx < 0 || idx >= crHistory.length) return;
         crHistoryIdx = idx;
@@ -1207,12 +1417,7 @@ export function openOreX_CameraRawEditor(node) {
         hslState = saved.hslState || hslState;
         curvesState = ensureCurveState(saved.curvesState || curvesState);
         
-        for (const key in state) {
-            const iEl = document.getElementById(`cr_input_${key}`);
-            const sEl = document.getElementById(`cr_slider_${key}`);
-            if (iEl) iEl.value = state[key];
-            if (sEl) sEl.value = state[key];
-        }
+        syncCrInputsFromState();
         updateHslUI();
         updateCurvesUI();
         updateHistoryBtns();
@@ -1309,7 +1514,7 @@ export function openOreX_CameraRawEditor(node) {
             iEl.id = `cr_input_${conf.id}`;
             iEl.type = "number"; iEl.min = conf.min; iEl.max = conf.max; iEl.value = state[conf.id];
             iEl.className = "orex-num";
-            iEl.style.cssText = "background: #000; color: #fff; border: 1px solid #444; padding: 2px 4px; border-radius: 3px; font-size: 11px; font-family: var(--comfy-font-family, monospace); outline: none; width: 40px; box-sizing: border-box; cursor: pointer; text-align: center; flex-shrink: 0;";
+            iEl.style.cssText = "background: #000; color: #fff; border: 1px solid #444; padding: 2px 4px; border-radius: 3px; font-size: 11px; font-family: var(--comfy-font-family, monospace); outline: none; width: 50px; box-sizing: border-box; cursor: pointer; text-align: center; flex-shrink: 0;";
             
             const updateVals = (val) => {
                 let parsed = parseInt(val);
@@ -1408,7 +1613,7 @@ export function openOreX_CameraRawEditor(node) {
         s.style.cssText = "flex: 1; margin: 0 8px; accent-color: #33789a;";
         const i = document.createElement("input"); i.type = "number"; i.min = min; i.max = max; i.value = val;
         i.className = "orex-num";
-        i.style.cssText = "width: 40px; background: #000; color: #fff; border: 1px solid #444; border-radius: 3px; font-size: 11px; text-align: center;";
+        i.style.cssText = "width: 50px; padding: 2px 4px; box-sizing: border-box; flex-shrink: 0; background: #000; color: #fff; border: 1px solid #444; border-radius: 3px; font-size: 11px; text-align: center;";
         
         const update = (v) => {
             let parsed = parseInt(v) || 0;
@@ -1790,20 +1995,11 @@ export function openOreX_CameraRawEditor(node) {
             magentas: { h: 0, s: 0, l: 0, center: 300, width: 60 }
         };
         curvesState = createDefaultCurveState();
+        syncCrInputsFromState();
         updateHslUI();
         updateCurvesUI();
-        
-        const keysMap = {
-            cr_exp: 'Exposure', cr_cont: 'Contrast', cr_high: 'Highlights', cr_shad: 'Shadows',
-            cr_white: 'Whites', cr_black: 'Blacks', cr_temp: 'Temperature', cr_tint: 'Tint',
-            cr_colorfulness: 'Colorfulness', cr_sat: 'Saturation', cr_tex: 'Texture', cr_clar: 'Clarity',
-            cr_dehz: 'Dehaze', cr_grain: 'Grain', cr_sharp: 'Sharpening', cr_blur: 'Gaussian Blur', cr_vignette: 'Vignette'
-        };
-
-        for (const key in state) {
-            const w = getW(keysMap[key]);
-            if (w) w.value = state[key];
-        }
+        // Виджеты узла здесь НЕ трогаем: Reset меняет только состояние
+        // редактора, на узел оно записывается по "Save Settings".
         pushCrHistory();
         scheduleRender();
     };
