@@ -122,34 +122,11 @@ app.registerExtension({
             this.image.onload = () => {
                 this.imageLoaded = true;
                 
-                let newW = Math.round(this.image.naturalWidth / this.previewScale);
-                let newH = Math.round(this.image.naturalHeight / this.previewScale);
-
-                const oldW = this.properties.actualImageWidth || 0;
-                const oldH = this.properties.actualImageHeight || 0;
-
-                // ЗАЩИТА: Игнорируем микропогрешности при сжатии превью
-                if (oldW > 0 && Math.abs(oldW - newW) <= 5) newW = oldW;
-                if (oldH > 0 && Math.abs(oldH - newH) <= 5) newH = oldH;
-
-                this.properties.actualImageWidth = newW;
-                this.properties.actualImageHeight = newH;
-
-                if (oldW === 0 || oldH === 0) {
-                    this.properties.dragStart = [0, 0];
-                    this.properties.dragEnd = [newW, newH];
-                    this.syncWidgetsFromProperties(true);
-                } else if (oldW !== newW || oldH !== newH) {
-                    const lockWidget = this.widgets.find(w => w && w.name === "ratio_lock");
-                    if (lockWidget && lockWidget.value) {
-                        this.applyAspectRatio();
-                        this.centerSelection(); 
-                    } else {
-                        this.applyAspectRatio("Full");
-                    }
-                } else {
-                    this.syncPropertiesFromWidgets();
-                }
+                const size = this.image.src === this._executedPreviewUrl && this._executedImageSize;
+                this._setCropImageSize(
+                    size ? size[0] : Math.round(this.image.naturalWidth / this.previewScale),
+                    size ? size[1] : Math.round(this.image.naturalHeight / this.previewScale)
+                );
 
                 if (this.properties.previewHidden) {
                     this._fitHiddenPreview();
@@ -340,6 +317,14 @@ app.registerExtension({
                     }
                 }
             } finally { this._isSyncing = wasSyncing; }
+        };
+
+        proto._setCropImageSize = function (width, height) {
+            const changed = width !== this.properties.actualImageWidth || height !== this.properties.actualImageHeight;
+            this.properties.actualImageWidth = width;
+            this.properties.actualImageHeight = height;
+            this.syncPropertiesFromWidgets();
+            if (changed) this.syncWidgetsFromProperties();
         };
 
         proto.syncPropertiesFromWidgets = function () {
@@ -951,32 +936,10 @@ app.registerExtension({
                     this.previewScale = Array.isArray(message.preview_scale) ? message.preview_scale[0] : message.preview_scale;
                 }
 
-                if (message.orig_size) {
-                    let [newW, newH] = message.orig_size;
-                    const oldW = this.properties.actualImageWidth || 0;
-                    const oldH = this.properties.actualImageHeight || 0;
-
-                    // ЗАЩИТА: Синхронизируем микропогрешности, приходящие от Python
-                    if (oldW > 0 && Math.abs(oldW - newW) <= 5) newW = oldW;
-                    if (oldH > 0 && Math.abs(oldH - newH) <= 5) newH = oldH;
-                    
-                    this.properties.actualImageWidth = newW; 
-                    this.properties.actualImageHeight = newH;
-                    
-                    if (oldW !== 0 && oldH !== 0 && (oldW !== newW || oldH !== newH)) {
-                        const lockWidget = this.widgets.find(w => w && w.name === "ratio_lock");
-                        if (lockWidget && lockWidget.value) {
-                            this.applyAspectRatio();
-                            this.centerSelection();
-                        } else {
-                            this.applyAspectRatio("Full");
-                        }
-                    } else {
-                        this.syncPropertiesFromWidgets();
-                    }
-                }
-                
-                this.image.src = url; 
+                this.image.src = url;
+                this._executedPreviewUrl = this.image.src;
+                this._executedImageSize = message.orig_size;
+                if (message.orig_size) this._setCropImageSize(...message.orig_size);
                 this.imageLoaded = false; 
                 this.setDirtyCanvas(true);
             }
