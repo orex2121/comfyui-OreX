@@ -1,5 +1,21 @@
 import { app } from "../../scripts/app.js";
 
+/*
+ * Pad Image for Outpainting (OreX)
+ *
+ * 1) Поле color: образец цвета + палитра + пипетка (клик по образцу) и числовой ввод (клик по значению):
+ *    #RRGGBB, #RGB, R,G,B (0-255, или 0-1 с точкой), одно число = серый, название цвета.
+ * 2) Неактивные параметры показываются серыми (штатное свойство widget.disabled):
+ *      mode = Percentages / Pixels -> серые aspect_ratio, custom_ratio, anchor
+ *      mode = Aspect ratio         -> серые left/top/right/bottom; custom_ratio активен только при aspect_ratio = custom
+ *      fill_mode = Color           -> серый fill_blur
+ *      fill_mode = Edge            -> серые color и fill_blur
+ *      fill_mode = Edge blur       -> серый color
+ *    Значения серых параметров сохраняются.
+ */
+
+const NODE_NAME = "OreXPadImageForOutpainting";
+
 const presets = {
     Red: "#ff0000", "Red Orange": "#ff5500", "Orange Red": "#ffaa00",
     Yellow: "#ffff00", "Yellow Green": "#aaff00", "Green Yellow": "#55ff00",
@@ -10,10 +26,48 @@ const presets = {
     White: "#ffffff", Gray: "#808080", Black: "#000000",
 };
 
-function normalizeColor(value) {
+const HEX6 = /^[0-9a-f]{6}$/i;
+
+function toHex(r, g, b) {
+    return "#" + [r, g, b]
+        .map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0"))
+        .join("");
+}
+
+/** Любая из допустимых записей цвета -> "#rrggbb", либо null, если не распознано. */
+function parseColor(value) {
     const text = String(value ?? "").trim();
+    if (!text) return null;
+
     const name = Object.keys(presets).find((item) => item.toLowerCase() === text.toLowerCase());
-    return presets[name] || (/^#[0-9a-f]{6}$/i.test(text) ? text.toLowerCase() : "#808080");
+    if (name) return presets[name];
+
+    if (text.startsWith("#")) {
+        let h = text.slice(1);
+        if (/^[0-9a-f]{3}$/i.test(h)) h = h.split("").map((c) => c + c).join("");
+        return HEX6.test(h) ? "#" + h.toLowerCase() : null;
+    }
+
+    const parts = text.split(/[,\s;]+/).filter(Boolean);
+    if (parts.length === 3) {
+        let nums = parts.map(Number);
+        if (nums.some((n) => !Number.isFinite(n))) return null;
+        if (nums.every((n) => n <= 1) && parts.some((p) => p.includes("."))) nums = nums.map((n) => n * 255);
+        return toHex(nums[0], nums[1], nums[2]);
+    }
+    if (parts.length === 1) {
+        const p = parts[0];
+        if (HEX6.test(p)) return "#" + p.toLowerCase();       // совместимость: hex без '#'
+        let n = Number(p);
+        if (!Number.isFinite(n)) return null;
+        if (n <= 1 && p.includes(".")) n *= 255;
+        return toHex(n, n, n);
+    }
+    return null;
+}
+
+function normalizeColor(value) {
+    return parseColor(value) || "#808080";
 }
 
 function openPalette(widget, node, event) {
@@ -107,46 +161,156 @@ function openPalette(widget, node, event) {
     setTimeout(() => document.addEventListener("pointerdown", close, true));
 }
 
+/** Числовой ввод цвета: диалог ввода ComfyUI (тот же, что у строковых виджетов). */
+function askColor(widget, event) {
+    const apply = (text) => {
+        const color = parseColor(text);
+        if (color) {
+            widget.value = color;
+            app.graph.setDirtyCanvas(true, true);
+        }
+    };
+    const title = "Color: #RRGGBB, R,G,B (0-255), gray 0-255, name";
+    if (typeof app.canvas?.prompt === "function") {
+        app.canvas.prompt(title, widget.value, apply, event);
+    } else {
+        const text = window.prompt(title, widget.value);
+        if (text !== null) apply(text);
+    }
+}
+
+function getWidget(node, name) {
+    return (node.widgets || []).find((w) => w && w.name === name);
+}
+
+function setDisabled(node, name, disabled) {
+    const w = getWidget(node, name);
+    if (w) w.disabled = !!disabled;
+}
+
+function updateWidgets(node) {
+    if (!node || !node.widgets) return;
+
+    const mode = getWidget(node, "mode")?.value;
+    const ratio = getWidget(node, "aspect_ratio")?.value;
+    const fill = getWidget(node, "fill_mode")?.value;
+    const aspect = mode === "Aspect ratio";
+
+    // Режим расширения
+    for (const n of ["left", "top", "right", "bottom"]) setDisabled(node, n, aspect);
+    setDisabled(node, "aspect_ratio", !aspect);
+    setDisabled(node, "custom_ratio", !aspect || ratio !== "custom");
+    setDisabled(node, "anchor", !aspect);
+
+    // Заливка
+    setDisabled(node, "color", fill !== "Color");
+    setDisabled(node, "fill_blur", fill !== "Edge blur");
+
+    node.setDirtyCanvas?.(true, true);
+}
+
+function makeColorWidget(oldWidget) {
+    const rowHeight = () => (globalThis.LiteGraph?.NODE_WIDGET_HEIGHT ?? 20);
+    return {
+        name: "color",
+        type: "custom",
+        value: normalizeColor(oldWidget.value),
+        options: oldWidget.options,
+        tooltip: oldWidget.tooltip ?? oldWidget.options?.tooltip,
+        serializeValue() { return this.value; },
+        computeSize(width) { return [width, rowHeight() + 4]; },
+        draw(ctx, node, width, y, height) {
+            const L = globalThis.LiteGraph || {};
+            const margin = 15;
+            const w = width - margin * 2;
+            const h = height || rowHeight();
+            const disabled = !!(this.computedDisabled ?? this.disabled);
+
+            ctx.save();
+            // Подложка в стиле остальных виджетов узла
+            ctx.fillStyle = L.WIDGET_BGCOLOR || "#222";
+            ctx.strokeStyle = L.WIDGET_OUTLINE_COLOR || "#666";
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            if (ctx.roundRect) ctx.roundRect(margin, y, w, h, h * 0.5);
+            else ctx.rect(margin, y, w, h);
+            ctx.fill();
+            ctx.stroke();
+
+            // Название поля
+            ctx.font = "12px sans-serif";
+            ctx.textBaseline = "middle";
+            ctx.textAlign = "left";
+            ctx.fillStyle = L.WIDGET_SECONDARY_TEXT_COLOR || "#999";
+            ctx.fillText("color", margin + h * 0.5 + 2, y + h * 0.5);
+
+            // Значение и образец (у неактивного виджета, как у остальных, только название)
+            if (!disabled) {
+                const swatchW = 28;
+                const swatchX = width - margin - 10 - swatchW;
+                ctx.textAlign = "right";
+                ctx.fillStyle = L.WIDGET_TEXT_COLOR || "#ddd";
+                ctx.fillText(String(this.value), swatchX - 8, y + h * 0.5);
+
+                ctx.fillStyle = this.value;
+                ctx.strokeStyle = "#b0b0b0";
+                ctx.fillRect(swatchX, y + 4, swatchW, h - 8);
+                ctx.strokeRect(swatchX, y + 4, swatchW, h - 8);
+            }
+            ctx.restore();
+        },
+        mouse(event, pos, node) {
+            const isDown = event.type === "pointerdown" || event.type === "mousedown";
+            if (!isDown || this.disabled) return true;
+
+            event.preventDefault?.();
+            event.stopPropagation?.();
+            const overSwatch = pos[0] >= node.size[0] - 15 - 40;   // образец у правого края
+            if (overSwatch) openPalette(this, node, event);
+            else askColor(this, event);
+            return true;
+        },
+    };
+}
+
 app.registerExtension({
     name: "OreX.PadImageForOutpainting",
     async beforeRegisterNodeDef(nodeType, nodeData) {
-        if (nodeData.name !== "OreXPadImageForOutpainting") return;
+        if (nodeData.name !== NODE_NAME) return;
 
         const onNodeCreated = nodeType.prototype.onNodeCreated;
         nodeType.prototype.onNodeCreated = function () {
             onNodeCreated?.apply(this, arguments);
-            const oldWidget = this.widgets?.find((item) => item.name === "color");
-            if (!oldWidget) return;
 
-            const index = this.widgets.indexOf(oldWidget);
-            const colorWidget = {
-                name: "color",
-                type: "custom",
-                value: normalizeColor(oldWidget.value),
-                options: oldWidget.options,
-                serializeValue() { return this.value; },
-                computeSize(width) { return [width, 26]; },
-                draw(ctx, node, width, y, height) {
-                    ctx.save();
-                    ctx.fillStyle = this.value;
-                    ctx.strokeStyle = "#b0b0b0";
-                    ctx.lineWidth = 1;
-                    ctx.fillRect(width - 45, y + 5, 22, height - 10);
-                    ctx.strokeRect(width - 45, y + 5, 22, height - 10);
-                    ctx.restore();
-                },
-                mouse(event, pos, node) {
-                    const overSwatch = pos[0] >= node.size[0] - 50 && pos[0] <= node.size[0] - 18;
-                    if (overSwatch && (event.type === "pointerdown" || event.type === "mousedown")) {
-                        event.preventDefault?.();
-                        event.stopPropagation?.();
-                        openPalette(this, node, event);
-                    }
-                    return true;
-                },
+            // 1. Поле color -> образец + палитра + числовой ввод
+            const oldWidget = getWidget(this, "color");
+            if (oldWidget) {
+                const index = this.widgets.indexOf(oldWidget);
+                this.widgets.splice(index, 1, makeColorWidget(oldWidget));
+            }
+
+            // 2. Серые неактивные виджеты: реакция на управляющие параметры
+            for (const name of ["mode", "aspect_ratio", "fill_mode"]) {
+                const w = getWidget(this, name);
+                if (!w) continue;
+                const original = w.callback;
+                w.callback = (...args) => {
+                    const result = original ? original.apply(w, args) : undefined;
+                    updateWidgets(this);
+                    return result;
+                };
+            }
+
+            // Загрузка сохранённого воркфлоу: значения виджетов появляются в configure()
+            const originalConfigure = this.onConfigure;
+            this.onConfigure = function () {
+                const result = originalConfigure ? originalConfigure.apply(this, arguments) : undefined;
+                updateWidgets(this);
+                return result;
             };
 
-            this.widgets.splice(index, 1, colorWidget);
+            updateWidgets(this);
+            requestAnimationFrame(() => updateWidgets(this));
         };
     },
 });

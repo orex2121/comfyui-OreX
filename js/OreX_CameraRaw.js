@@ -1,6 +1,9 @@
 import { app } from '../../../scripts/app.js';
 import { api } from '../../../scripts/api.js';
 
+// Маркер сборки: по этой строке в консоли браузера (F12) видно, какая версия JS реально загружена.
+console.info("OreX_CameraRaw: JS build 2026-12-16-final (v2 объединён с основным узлом: маска, Midtones, Grain Seed, NaN/Inf)");
+
 const svgUndoCR = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align: middle; width: 14px; height: 14px;"><polyline points="9 14 4 9 9 4"></polyline><path d="M20 20v-7a4 4 0 0 0-4-4H4"></path></svg>`;
 const svgRedoCR = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align: middle; width: 14px; height: 14px;"><polyline points="15 14 20 9 15 4"></polyline><path d="M4 20v-7a4 4 0 0 1 4-4h12"></path></svg>`;
 const svgEyeCR = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align: middle; width: 14px; height: 14px; margin-right: 4px;"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>`;
@@ -105,7 +108,22 @@ const CR_HELP_DESCRIPTIONS = [
         ru_desc: 'Затемняет углы и края кадра, привлекая внимание к центру изображения.' },
     { name: 'Enable Settings', icon: '⚡',
         desc: 'Turns all Camera Raw adjustments on/off without resetting their values — handy for a quick before/after comparison.',
-        ru_desc: 'Включает/выключает все настройки Camera Raw без сброса их значений — удобно для быстрого сравнения до/после.' }
+        ru_desc: 'Включает/выключает все настройки Camera Raw без сброса их значений — удобно для быстрого сравнения до/после.' },
+    { name: 'Mask Strength', icon: '🎭',
+        desc: 'Opacity of the corrected result inside the mask (needs a MASK input): 100 = full effect, 50 = half-way blend with the original, 0 = original unchanged.',
+        ru_desc: 'Непрозрачность скорректированного результата внутри маски (нужен вход MASK): 100 — полный эффект, 50 — половина, 0 — оригинал без изменений.' },
+    { name: 'Mask Blur', icon: '🌫️',
+        desc: 'Feathers (softens) the mask edges. The radius is relative to the image size, so the preview and the result look the same at any resolution.',
+        ru_desc: 'Растушёвка (смягчение) краёв маски. Радиус считается относительно размера кадра, поэтому превью и результат выглядят одинаково при любом разрешении.' },
+    { name: 'Invert Mask', icon: '⇄',
+        desc: 'Swaps the mask: the correction is applied outside the white area instead of inside it.',
+        ru_desc: 'Инвертирует маску: коррекция применяется вне белой области, а не внутри неё.' },
+    { name: 'Midtones', icon: '◐',
+        desc: 'Adjusts brightness only in the middle tones; pure black and pure white stay where they are. Positive values brighten the mids, negative values darken them.',
+        ru_desc: 'Меняет яркость только в средних тонах: чистый чёрный и чистый белый остаются на месте. Положительные значения осветляют середину, отрицательные — затемняют.' },
+    { name: 'Grain Seed', icon: '🎲',
+        desc: 'Number that defines the exact grain pattern: the same seed always gives the same grain, change it to get a different pattern. In a batch each image uses seed + its index.',
+        ru_desc: 'Число, определяющее рисунок зерна: тот же seed всегда даёт то же зерно, смените его — получите другой рисунок. В батче каждый кадр использует seed + свой номер.' }
 ];
 
 const HSL_SATURATION_MULTIPLIER = 5;
@@ -434,12 +452,22 @@ app.registerExtension({
                     return "{}";
                 };
 
+                // Значение виджета с запасным значением (для новых виджетов, которых
+                // может не быть в старой версии .py).
+                const getVD = (name, def) => {
+                    if (!this.widgets) return def;
+                    const w = this.widgets.find(x => x && x.name === name);
+                    return (w && w.value !== undefined && w.value !== null) ? w.value : def;
+                };
+
                 this.gatherState = () => {
                     return {
                         Exposure: getV('Exposure'), Contrast: getV('Contrast'), Highlights: getV('Highlights'), Shadows: getV('Shadows'),
                         Whites: getV('Whites'), Blacks: getV('Blacks'), Temperature: getV('Temperature'), Tint: getV('Tint'),
                         Colorfulness: getV('Colorfulness'), Saturation: getV('Saturation'), Texture: getV('Texture'), Clarity: getV('Clarity'),
                         Dehaze: getV('Dehaze'), Grain: getV('Grain'), Sharpening: getV('Sharpening'), "Gaussian Blur": getV('Gaussian Blur'), Vignette: getV('Vignette'),
+                        Midtones: getV('Midtones'), "Grain Seed": getV('Grain Seed'),
+                        "Mask Strength": Number(getVD('Mask Strength', 100)), "Mask Blur": Number(getVD('Mask Blur', 0)), "Invert Mask": !!getVD('Invert Mask', false),
                         "HSL Data": getS('HSL Data'), "Curve Data": getS('Curve Data')
                     };
                 };
@@ -474,6 +502,8 @@ app.registerExtension({
                         Exposure:0, Contrast:0, Highlights:0, Shadows:0, Whites:0, Blacks:0,
                         Temperature:0, Tint:0, Colorfulness:0, Saturation:0, Texture:0, Clarity:0,
                         Dehaze:0, Grain:0, Sharpening:0, "Gaussian Blur":0, Vignette:0,
+                        "Mask Strength": 100, "Mask Blur": 0, "Invert Mask": false,
+                        Midtones: 0, "Grain Seed": 0,
                         "HSL Data": "{}", "Curve Data": "{}"
                     };
                     applyState(defaults);
@@ -517,12 +547,14 @@ app.registerExtension({
                 // в списке виджетов скрытыми и по-прежнему хранят значения —
                 // сохранение схем и передача в Python не меняются).
                 const CR_PANEL_GROUPS = [
-                    ["Exposure", "Contrast", "Highlights", "Shadows", "Whites", "Blacks"],
+                    ["Exposure", "Contrast", "Highlights", "Shadows", "Midtones", "Whites", "Blacks"],
                     ["Temperature", "Tint", "Colorfulness", "Saturation"],
-                    ["Texture", "Clarity", "Dehaze", "Grain"],
-                    ["Sharpening", "Gaussian Blur", "Vignette"]
+                    ["Texture", "Clarity", "Dehaze", "Grain", "Grain Seed"],
+                    ["Sharpening", "Gaussian Blur", "Vignette"],
+                    ["Invert Mask", "Mask Strength", "Mask Blur"]
                 ];
                 const CR_ROW_H = 22, CR_SEP_H = 7, CR_PAD_V = 4;
+                const CR_NUMBER_ONLY = new Set(["Grain Seed"]);   // без слайдера: только число
 
                 const buildInlinePanel = () => {
                     if (typeof this.addDOMWidget !== "function" || !this.widgets) return false;
@@ -544,6 +576,89 @@ app.registerExtension({
                         }
                         present.forEach((name) => {
                             const w = this.widgets.find(x => x && x.name === name);
+
+                            // Переключатель (Invert Mask): подпись + галочка.
+                            if (typeof w.value === "boolean" || w.type === "toggle") {
+                                const trow = document.createElement("div");
+                                trow.className = "orex-crn-row";
+                                const tlabel = document.createElement("span");
+                                tlabel.className = "orex-crn-label";
+                                tlabel.textContent = name;
+                                const thelp = CR_HELP_DESCRIPTIONS.find(h => h.name === name);
+                                tlabel.title = thelp
+                                    ? `${thelp.icon || "💡"} ${name}\nEN: ${thelp.desc}\nRU: ${thelp.ru_desc}\n\n(клик по названию — переключить)`
+                                    : `${name}\n(клик по названию — переключить)`;
+                                const spacer = document.createElement("span");
+                                spacer.style.cssText = "flex: 1 1 auto;";
+                                const cEl = document.createElement("input");
+                                cEl.type = "checkbox";
+                                cEl.checked = !!w.value;
+                                cEl.style.cssText = "margin: 0 14px 0 0; width: 14px; height: 14px; cursor: pointer; accent-color: #33789a; flex: 0 0 auto;";
+                                const commitToggle = (val) => {
+                                    const v = !!val;
+                                    if (w.value !== v) {
+                                        w.value = v;
+                                        try {
+                                            if (typeof w.callback === "function") w.callback(v, app.canvas, this, [0, 0], null);
+                                        } catch (e) { /* callback не критичен */ }
+                                    }
+                                    cEl.checked = v;
+                                    this.setDirtyCanvas(true, true);
+                                };
+                                cEl.addEventListener("change", () => commitToggle(cEl.checked));
+                                tlabel.addEventListener("click", () => commitToggle(!w.value));
+                                trow.append(tlabel, spacer, cEl);
+                                root.appendChild(trow);
+                                rows.push({ w, isToggle: true, cEl });
+                                return;
+                            }
+
+                            // Только числовое поле (Grain Seed): подпись + число.
+                            if (CR_NUMBER_ONLY.has(name)) {
+                                const nMin = (w.options && typeof w.options.min === "number") ? w.options.min : 0;
+                                const nMax = (w.options && typeof w.options.max === "number") ? w.options.max : 4294967295;
+                                const nDef = (CR_DEFAULT_VALUES[name] !== undefined) ? CR_DEFAULT_VALUES[name] : 0;
+                                const nrow = document.createElement("div");
+                                nrow.className = "orex-crn-row";
+                                const nlabel = document.createElement("span");
+                                nlabel.className = "orex-crn-label";
+                                nlabel.textContent = name;
+                                const nhelp = CR_HELP_DESCRIPTIONS.find(h => h.name === name);
+                                nlabel.title = nhelp
+                                    ? `${nhelp.icon || "💡"} ${name}\nEN: ${nhelp.desc}\nRU: ${nhelp.ru_desc}\n\n(двойной клик — сброс)`
+                                    : `${name}\n(двойной клик — сброс)`;
+                                const nspacer = document.createElement("span");
+                                nspacer.style.cssText = "flex: 1 1 auto;";
+                                const nEl = document.createElement("input");
+                                nEl.type = "number"; nEl.className = "orex-crn-num";
+                                nEl.min = nMin; nEl.max = nMax; nEl.step = 1; nEl.value = w.value ?? 0;
+                                nEl.style.cssText = "flex: 0 0 96px; width: 96px;";
+                                const commitNum = (raw, normalize) => {
+                                    let v = parseInt(raw, 10);
+                                    if (isNaN(v)) {
+                                        if (!normalize) return;
+                                        v = nDef;
+                                    }
+                                    v = Math.max(nMin, Math.min(nMax, v));
+                                    if (w.value !== v) {
+                                        w.value = v;
+                                        try {
+                                            if (typeof w.callback === "function") w.callback(v, app.canvas, this, [0, 0], null);
+                                        } catch (e) { /* callback не критичен */ }
+                                    }
+                                    if (normalize) nEl.value = v;
+                                    this.setDirtyCanvas(true, true);
+                                };
+                                nEl.addEventListener("input", () => commitNum(nEl.value, false));
+                                nEl.addEventListener("change", () => commitNum(nEl.value, true));
+                                nEl.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === "Escape") nEl.blur(); });
+                                nlabel.addEventListener("dblclick", () => commitNum(nDef, true));
+                                nrow.append(nlabel, nspacer, nEl);
+                                root.appendChild(nrow);
+                                rows.push({ w, sEl: null, iEl: nEl });
+                                return;
+                            }
+
                             const min = (w.options && typeof w.options.min === "number") ? w.options.min : -150;
                             const max = (w.options && typeof w.options.max === "number") ? w.options.max : 150;
 
@@ -555,8 +670,8 @@ app.registerExtension({
                             label.textContent = name;
                             const help = CR_HELP_DESCRIPTIONS.find(h => h.name === name);
                             label.title = help
-                                ? `${help.icon || "💡"} ${name}\nEN: ${help.desc}\nRU: ${help.ru_desc}\n\n(двойной клик — сброс в 0)`
-                                : `${name}\n(двойной клик — сброс в 0)`;
+                                ? `${help.icon || "💡"} ${name}\nEN: ${help.desc}\nRU: ${help.ru_desc}\n\n(двойной клик — сброс)`
+                                : `${name}\n(двойной клик — сброс)`;
 
                             const sEl = document.createElement("input");
                             sEl.type = "range"; sEl.className = "orex-crn-slider";
@@ -594,7 +709,8 @@ app.registerExtension({
                             iEl.addEventListener("keydown", (e) => {
                                 if (e.key === "Enter" || e.key === "Escape") { iEl.blur(); }
                             });
-                            const doReset = () => commit(0, true);
+                            const defVal = (CR_DEFAULT_VALUES[name] !== undefined) ? CR_DEFAULT_VALUES[name] : 0;
+                            const doReset = () => commit(defVal, true);
                             sEl.addEventListener("dblclick", doReset);
                             label.addEventListener("dblclick", doReset);
 
@@ -603,6 +719,10 @@ app.registerExtension({
                             rows.push({ w, sEl, iEl });
                         });
                     });
+
+                    if (!this.widgets.find(x => x && x.name === "Invert Mask")) {
+                        console.warn("OreX_CameraRaw: виджет 'Invert Mask' не найден в узле — вероятно, загружен устаревший OreX_CameraRaw.py. / Widget 'Invert Mask' not found — an outdated OreX_CameraRaw.py is probably loaded.");
+                    }
 
                     if (!rows.length) return false;
 
@@ -620,13 +740,21 @@ app.registerExtension({
                     // загрузка схемы, Save Settings из полноэкранного редактора).
                     this.crSyncPanel = () => {
                         for (const r of rows) {
+                            if (r.isToggle) {
+                                const tv = !!r.w.value;
+                                if (r.cEl.checked !== tv) r.cEl.checked = tv;
+                                continue;
+                            }
                             const vs = String(r.w.value ?? 0);
-                            if (r.sEl.value !== vs) r.sEl.value = vs;
+                            if (r.sEl && r.sEl.value !== vs) r.sEl.value = vs;
                             if (document.activeElement !== r.iEl && r.iEl.value !== vs) r.iEl.value = vs;
                         }
                     };
 
-                    const H = rows.length * CR_ROW_H + sepCount * CR_SEP_H + CR_PAD_V;
+                    // ComfyUI сжимает DOM-виджет на 10px с каждой стороны (margin по умолчанию),
+                    // поэтому к высоте содержимого добавляем 2*10px — иначе нижняя строка обрезается.
+                    const CR_DOM_MARGIN = 10;
+                    const H = rows.length * CR_ROW_H + sepCount * CR_SEP_H + CR_PAD_V + CR_DOM_MARGIN * 2;
                     const domW = this.addDOMWidget("cr_sliders", "cr_sliders", root, {
                         serialize: false,
                         hideOnZoom: false,
@@ -791,6 +919,29 @@ app.registerExtension({
                     setTimeout(findInitialImage, 100);
                 }, 10);
 
+                // ----- Маска -----
+                // Подключён ли провод ко входу "mask".
+                this.crIsMaskLinked = () => {
+                    const mi = (this.inputs || []).find(i => i && i.name === "mask");
+                    return !!(mi && mi.link != null);
+                };
+
+                // Эффективная маска (инверсия -> размытие -> сила) под размер превью.
+                // null — маски нет (не подключена, ещё не загружена после Run).
+                this.crGetMaskAlpha = (w, h, st) => {
+                    if (!this.crIsMaskLinked()) return null;
+                    const mi = this.crMaskImg;
+                    if (!mi || !mi.complete || !mi.naturalWidth) return null;
+                    const key = `${this.crMaskSrc}|${w}x${h}`;
+                    if (!this.crMaskRawCache || this.crMaskRawCache.key !== key) {
+                        this.crMaskRawCache = { key, data: crLoadMaskRaw(mi, w, h) };
+                        this.crMaskEffCache = {};
+                    }
+                    const strength = Number.isFinite(Number(st["Mask Strength"])) ? Number(st["Mask Strength"]) : 100;
+                    const blurV = Number(st["Mask Blur"]) || 0;
+                    return crEffectiveMask(this.crMaskRawCache.data, w, h, !!st["Invert Mask"], blurV, strength, this.crMaskEffCache);
+                };
+
                 // Отрисовка превью (генерирует Blob и подменяет картинку в ComfyUI)
                 this.triggerLivePreview = function() {
                     if (!this.crOrigImgSrc) return;
@@ -841,7 +992,8 @@ app.registerExtension({
                                     cr_exp: Number(st.Exposure) || 0, cr_cont: Number(st.Contrast) || 0, cr_high: Number(st.Highlights) || 0, cr_shad: Number(st.Shadows) || 0,
                                     cr_white: Number(st.Whites) || 0, cr_black: Number(st.Blacks) || 0, cr_temp: Number(st.Temperature) || 0, cr_tint: Number(st.Tint) || 0,
                                     cr_colorfulness: Number(st.Colorfulness) || 0, cr_sat: Number(st.Saturation) || 0, cr_tex: Number(st.Texture) || 0, cr_clar: Number(st.Clarity) || 0,
-                                    cr_dehz: Number(st.Dehaze) || 0, cr_grain: Number(st.Grain) || 0, cr_sharp: Number(st.Sharpening) || 0, cr_blur: Number(st["Gaussian Blur"]) || 0, cr_vignette: Number(st.Vignette) || 0
+                                    cr_dehz: Number(st.Dehaze) || 0, cr_grain: Number(st.Grain) || 0, cr_sharp: Number(st.Sharpening) || 0, cr_blur: Number(st["Gaussian Blur"]) || 0, cr_vignette: Number(st.Vignette) || 0,
+                                    cr_mid: Number(st.Midtones) || 0, cr_grain_seed: Number(st["Grain Seed"]) || 0
                                 };
                                 let hslObj = {}, curveObj = {};
                                 try { hslObj = JSON.parse(st["HSL Data"]); } catch(e) { console.warn("OreX_CameraRaw: не удалось разобрать HSL Data", e); }
@@ -860,6 +1012,15 @@ app.registerExtension({
                                     bCtx.drawImage(cvs, 0, 0);
                                     ctx.clearRect(0, 0, pW, pH);
                                     ctx.drawImage(bCvs, 0, 0);
+                                }
+
+                                // Маска: в самом конце смешиваем исходник и результат
+                                // (как в Python: Result = Original*(1-M) + Edited*M).
+                                const maskAlpha = this.crGetMaskAlpha ? this.crGetMaskAlpha(pW, pH, st) : null;
+                                if (maskAlpha) {
+                                    const finData = ctx.getImageData(0, 0, pW, pH);
+                                    crBlendWithMask(imgData.data, finData.data, maskAlpha);
+                                    ctx.putImageData(finData, 0, 0);
                                 }
 
                                 cvs.toBlob((blob) => {
@@ -1049,6 +1210,15 @@ app.registerExtension({
                 if (this._crUpdateHoverTooltip) this._crUpdateHoverTooltip();
                 if (this.crSyncPanel) this.crSyncPanel();
 
+                // Подключили/отключили маску — пересчитываем превью.
+                if (this.crIsMaskLinked) {
+                    const maskLinked = this.crIsMaskLinked();
+                    if (maskLinked !== this.crLastMaskLinked) {
+                        this.crLastMaskLinked = maskLinked;
+                        if (this.triggerLivePreview) this.triggerLivePreview();
+                    }
+                }
+
                 // Живое обновление источника изображения без нажатия Run:
                 // следим за картинкой в узле, подключённом ко входу "image"
                 // (напр. Load Image (OreX)) — как только там меняется файл
@@ -1079,6 +1249,34 @@ app.registerExtension({
             const onExecuted = nodeType.prototype.onExecuted;
             nodeType.prototype.onExecuted = function (message) {
                 if (onExecuted) onExecuted.apply(this, arguments);
+
+                // Превью маски (Python отдаёт его в ключе orex_mask после Run).
+                // Приходит без инверсии/размытия/силы — их применяем вживую.
+                const maskInfo = message && message.orex_mask;
+                if (Array.isArray(maskInfo) && maskInfo.length > 0 && maskInfo[0] && maskInfo[0].filename) {
+                    const mk = maskInfo[0];
+                    const maskUrl = api.apiURL(`/view?filename=${encodeURIComponent(mk.filename)}&type=${mk.type || "temp"}&subfolder=${encodeURIComponent(mk.subfolder || "")}`);
+                    if (maskUrl !== this.crMaskSrc) {
+                        this.crMaskSrc = maskUrl;
+                        const mi = new Image();
+                        mi.crossOrigin = "Anonymous";
+                        mi.onload = () => {
+                            if (this.crMaskSrc !== maskUrl) return;
+                            this.crMaskImg = mi;
+                            this.crMaskRawCache = null;
+                            this.crMaskEffCache = {};
+                            if (this.triggerLivePreview) this.triggerLivePreview();
+                        };
+                        mi.onerror = () => {
+                            if (this.crMaskSrc === maskUrl) { this.crMaskSrc = null; this.crMaskImg = null; }
+                        };
+                        mi.src = maskUrl;
+                    }
+                } else {
+                    this.crMaskSrc = null;
+                    this.crMaskImg = null;
+                    this.crMaskRawCache = null;
+                }
 
                 let attempts = 0;
                 const checkImgs = () => {
@@ -1126,14 +1324,30 @@ export function openOreX_CameraRawEditor(node) {
     origImgObj.crossOrigin = "Anonymous";
     origImgObj.src = origSrc;
 
+    // Маска (если подключена и уже загружена узлом после Run).
+    const maskImgObj = (node.crIsMaskLinked && node.crIsMaskLinked() && node.crMaskImg && node.crMaskImg.complete && node.crMaskImg.naturalWidth)
+        ? node.crMaskImg : null;
+    const hasMaskInEditor = !!maskImgObj;
+    const maskEffCache = {};
+    let maskRaw = null;
+
     const getW = (name) => node.widgets ? node.widgets.find(w => w && w.name === name) : null;
     const getV = (name) => { const w = getW(name); return w ? parseInt(w.value) || 0 : 0; };
+    const getVDef = (name, def) => {
+        const w = getW(name);
+        if (!w || w.value === undefined || w.value === null) return def;
+        const n = parseInt(w.value);
+        return isNaN(n) ? def : n;
+    };
 
     let state = {
         cr_exp: getV('Exposure'), cr_cont: getV('Contrast'), cr_high: getV('Highlights'), cr_shad: getV('Shadows'),
         cr_white: getV('Whites'), cr_black: getV('Blacks'), cr_temp: getV('Temperature'), cr_tint: getV('Tint'),
         cr_colorfulness: getV('Colorfulness'), cr_sat: getV('Saturation'), cr_tex: getV('Texture'), cr_clar: getV('Clarity'),
-        cr_dehz: getV('Dehaze'), cr_grain: getV('Grain'), cr_sharp: getV('Sharpening'), cr_blur: getV('Gaussian Blur'), cr_vignette: getV('Vignette')
+        cr_dehz: getV('Dehaze'), cr_grain: getV('Grain'), cr_sharp: getV('Sharpening'), cr_blur: getV('Gaussian Blur'), cr_vignette: getV('Vignette'),
+        cr_mid: getV('Midtones'), cr_grain_seed: getV('Grain Seed'),
+        cr_mask_strength: getVDef('Mask Strength', 100), cr_mask_blur: getVDef('Mask Blur', 0),
+        cr_mask_invert: (getW('Invert Mask') && getW('Invert Mask').value) ? 1 : 0
     };
 
     let hslState = {
@@ -1251,6 +1465,12 @@ export function openOreX_CameraRawEditor(node) {
     let renderTimer = null;
     let baseImgData = null;
     let pW = 0, pH = 0;
+
+    // Маска под текущий размер холста редактора (пересчитывается при смене размера/HQ).
+    const refreshMaskRaw = () => {
+        maskRaw = (maskImgObj && pW && pH) ? crLoadMaskRaw(maskImgObj, pW, pH) : null;
+        maskEffCache.key = null;
+    };
 
     const getFitScale = () => {
         if (!pW || !pH) return 1.0;
@@ -1404,7 +1624,10 @@ export function openOreX_CameraRawEditor(node) {
         for (const key in state) {
             const iEl = document.getElementById(`cr_input_${key}`);
             const sEl = document.getElementById(`cr_slider_${key}`);
-            if (iEl) iEl.value = state[key];
+            if (iEl) {
+                if (iEl.type === "checkbox") iEl.checked = !!state[key];
+                else iEl.value = state[key];
+            }
             if (sEl) sEl.value = state[key];
         }
     };
@@ -1434,6 +1657,7 @@ export function openOreX_CameraRawEditor(node) {
             {id: 'cr_cont', label: 'Contrast', min:-150, max:150},
             {id: 'cr_high', label: 'Highlights', min:-150, max:150},
             {id: 'cr_shad', label: 'Shadows', min:-150, max:150},
+            {id: 'cr_mid', label: 'Midtones', min:-150, max:150},
             {id: 'cr_white', label: 'Whites', min:-150, max:150},
             {id: 'cr_black', label: 'Blacks', min:-150, max:150}
         ],
@@ -1447,12 +1671,18 @@ export function openOreX_CameraRawEditor(node) {
             {id: 'cr_tex', label: 'Texture', min:-150, max:150},
             {id: 'cr_clar', label: 'Clarity', min:-150, max:150},
             {id: 'cr_dehz', label: 'Dehaze', min:-150, max:150},
-            {id: 'cr_grain', label: 'Grain', min:0, max:150}
+            {id: 'cr_grain', label: 'Grain', min:0, max:150},
+            {id: 'cr_grain_seed', label: 'Grain Seed', min:0, max:4294967295, def:0, numberOnly:true}
         ],
         [
             {id: 'cr_sharp', label: 'Sharpening', min:0, max:150},
             {id: 'cr_blur', label: 'Gaussian Blur', min:0, max:150},
             {id: 'cr_vignette', label: 'Vignette', min:0, max:150}
+        ],
+        [
+            {id: 'cr_mask_strength', label: 'Mask Strength', min:0, max:100, def:100, maskParam:true},
+            {id: 'cr_mask_blur', label: 'Mask Blur', min:0, max:100, def:0, maskParam:true},
+            {id: 'cr_mask_invert', label: 'Invert Mask', toggle:true, maskParam:true}
         ]
     ];
 
@@ -1505,6 +1735,58 @@ export function openOreX_CameraRawEditor(node) {
                 attachHelpTooltip(tSpan, { ...helpInfo, label: conf.label });
             }
             
+            if (conf.maskParam && !hasMaskInEditor) {
+                row.style.opacity = "0.45";
+                row.title = "Маска не подключена или ещё не загружена: подключите MASK и нажмите Run. / No mask connected yet: connect MASK and press Run.";
+            }
+
+            // Переключатель (Invert Mask)
+            if (conf.toggle) {
+                const spacer = document.createElement("span");
+                spacer.style.cssText = "flex: 1 1 auto;";
+                const cEl = document.createElement("input");
+                cEl.id = `cr_input_${conf.id}`;
+                cEl.type = "checkbox";
+                cEl.checked = !!state[conf.id];
+                cEl.style.cssText = "margin: 0 18px 0 0; width: 14px; height: 14px; cursor: pointer; accent-color: #33789a; flex: 0 0 auto;";
+                const toggleIt = (v) => {
+                    state[conf.id] = v ? 1 : 0;
+                    cEl.checked = !!v;
+                    scheduleRender();
+                    pushCrHistory();
+                };
+                cEl.onchange = () => toggleIt(cEl.checked);
+                tSpan.onclick = () => toggleIt(!state[conf.id]);
+                row.append(tSpan, spacer, cEl);
+                sidebar.appendChild(row);
+                return;
+            }
+
+            // Только числовое поле (Grain Seed)
+            if (conf.numberOnly) {
+                const spacer = document.createElement("span");
+                spacer.style.cssText = "flex: 1 1 auto;";
+                const nEl = document.createElement("input");
+                nEl.id = `cr_input_${conf.id}`;
+                nEl.type = "number"; nEl.min = conf.min; nEl.max = conf.max; nEl.step = 1; nEl.value = state[conf.id];
+                nEl.className = "orex-num";
+                nEl.style.cssText = "background: #000; color: #fff; border: 1px solid #444; padding: 2px 4px; border-radius: 3px; font-size: 11px; font-family: var(--comfy-font-family, monospace); outline: none; width: 96px; box-sizing: border-box; cursor: pointer; text-align: center; flex-shrink: 0; margin-right: 4px;";
+                const clampNum = (val) => {
+                    let p = parseInt(val);
+                    if (isNaN(p)) p = conf.def !== undefined ? conf.def : 0;
+                    return Math.max(conf.min, Math.min(conf.max, p));
+                };
+                nEl.oninput = (e) => {
+                    const p = parseInt(e.target.value);
+                    if (!isNaN(p)) { state[conf.id] = Math.max(conf.min, Math.min(conf.max, p)); scheduleRender(); }
+                };
+                nEl.onchange = (e) => { const p = clampNum(e.target.value); nEl.value = p; state[conf.id] = p; scheduleRender(); pushCrHistory(); };
+                tSpan.ondblclick = () => { const p = clampNum(conf.def); nEl.value = p; state[conf.id] = p; scheduleRender(); pushCrHistory(); };
+                row.append(tSpan, spacer, nEl);
+                sidebar.appendChild(row);
+                return;
+            }
+
             const sEl = document.createElement("input");
             sEl.id = `cr_slider_${conf.id}`;
             sEl.type = "range"; sEl.min = conf.min; sEl.max = conf.max; sEl.value = state[conf.id];
@@ -1529,7 +1811,7 @@ export function openOreX_CameraRawEditor(node) {
             sEl.oninput = (e) => updateVals(e.target.value);
             sEl.onchange = () => pushCrHistory();
 
-            const doReset = () => { updateVals(0); pushCrHistory(); };
+            const doReset = () => { updateVals(conf.def !== undefined ? conf.def : 0); pushCrHistory(); };
             sEl.ondblclick = doReset;
             tSpan.ondblclick = doReset;
 
@@ -1986,7 +2268,7 @@ export function openOreX_CameraRawEditor(node) {
     window.addEventListener("mouseup", stopCurveDrag, { signal: abortCtrl.signal });
 
     resetCrBtn.onclick = () => {
-        for (const key in state) { state[key] = 0; }
+        for (const key in state) { state[key] = (CR_STATE_DEFAULTS[key] !== undefined) ? CR_STATE_DEFAULTS[key] : 0; }
         hslState = {
             colorize: false, activeChannel: 'master', 
             master: { h: 0, s: 0, l: 0 }, reds: { h: 0, s: 0, l: 0, center: 0, width: 60 },
@@ -2055,6 +2337,15 @@ export function openOreX_CameraRawEditor(node) {
                 tCtx.drawImage(bCvs, 0, 0);
             }
 
+            // Маска в полном разрешении
+            if (maskImgObj) {
+                const hqRaw = crLoadMaskRaw(maskImgObj, hqW, hqH);
+                const hqAlpha = crEffectiveMask(hqRaw, hqW, hqH, !!state.cr_mask_invert, state.cr_mask_blur, state.cr_mask_strength, null);
+                const hqFin = tCtx.getImageData(0, 0, hqW, hqH);
+                crBlendWithMask(srcImgData.data, hqFin.data, hqAlpha);
+                tCtx.putImageData(hqFin, 0, 0);
+            }
+
             tCvs.toBlob(async (blob) => {
                 if (!blob) { console.error("Failed to create blob for saving"); return; }
                 const filename = `orex_camera_raw_HQ_${Date.now()}.png`;
@@ -2111,12 +2402,14 @@ export function openOreX_CameraRawEditor(node) {
             cr_exp: 'Exposure', cr_cont: 'Contrast', cr_high: 'Highlights', cr_shad: 'Shadows',
             cr_white: 'Whites', cr_black: 'Blacks', cr_temp: 'Temperature', cr_tint: 'Tint',
             cr_colorfulness: 'Colorfulness', cr_sat: 'Saturation', cr_tex: 'Texture', cr_clar: 'Clarity',
-            cr_dehz: 'Dehaze', cr_grain: 'Grain', cr_sharp: 'Sharpening', cr_blur: 'Gaussian Blur', cr_vignette: 'Vignette'
+            cr_dehz: 'Dehaze', cr_grain: 'Grain', cr_sharp: 'Sharpening', cr_blur: 'Gaussian Blur', cr_vignette: 'Vignette',
+            cr_mid: 'Midtones', cr_grain_seed: 'Grain Seed',
+            cr_mask_strength: 'Mask Strength', cr_mask_blur: 'Mask Blur', cr_mask_invert: 'Invert Mask'
         };
 
         for (const key in state) {
             const w = getW(keysMap[key]);
-            if (w) w.value = state[key];
+            if (w) w.value = (key === 'cr_mask_invert') ? !!state[key] : state[key];
         }
         
         const crE = getW("Enable Settings");
@@ -2162,6 +2455,7 @@ export function openOreX_CameraRawEditor(node) {
         bCtx.drawImage(origImgObj, 0, 0, pW, pH);
 
         baseImgData = bCtx.getImageData(0, 0, pW, pH).data;
+        refreshMaskRaw();
         
         canvas.width = pW; canvas.height = pH;
         
@@ -2180,7 +2474,8 @@ export function openOreX_CameraRawEditor(node) {
         const activeState = renderOriginal ? {
             cr_exp: 0, cr_cont: 0, cr_high: 0, cr_shad: 0, cr_white: 0, cr_black: 0, 
             cr_temp: 0, cr_tint: 0, cr_colorfulness: 0, cr_sat: 0, cr_tex: 0, 
-            cr_clar: 0, cr_dehz: 0, cr_grain: 0, cr_sharp: 0, cr_blur: 0, cr_vignette: 0
+            cr_clar: 0, cr_dehz: 0, cr_grain: 0, cr_sharp: 0, cr_blur: 0, cr_vignette: 0,
+            cr_mid: 0, cr_grain_seed: 0
         } : state;
 
         const activeHslState = renderOriginal ? {
@@ -2206,6 +2501,14 @@ export function openOreX_CameraRawEditor(node) {
             tCtx.drawImage(canvas, 0, 0);
             ctx.clearRect(0, 0, pW, pH);
             ctx.drawImage(tempCvs, 0, 0);
+        }
+
+        // Маска: смешиваем исходник и результат (в Compare маска не участвует).
+        if (!renderOriginal && maskRaw) {
+            const alpha = crEffectiveMask(maskRaw, pW, pH, !!state.cr_mask_invert, state.cr_mask_blur, state.cr_mask_strength, maskEffCache);
+            const finData = ctx.getImageData(0, 0, pW, pH);
+            crBlendWithMask(baseImgData, finData.data, alpha);
+            ctx.putImageData(finData, 0, 0);
         }
         
         drawWorkspace();
@@ -2362,10 +2665,126 @@ function getCurveLuts(curveState) {
 }
 
 const CR_KEYS_FOR_ACTIVITY_CHECK = [
-    "cr_exp", "cr_cont", "cr_high", "cr_shad", "cr_white", "cr_black",
+    "cr_exp", "cr_cont", "cr_high", "cr_shad", "cr_mid", "cr_white", "cr_black",
     "cr_temp", "cr_tint", "cr_colorfulness", "cr_sat", "cr_dehz",
     "cr_grain", "cr_vignette"
 ];
+
+// ==== OREX MASK HELPERS BEGIN ====
+// Значения по умолчанию для параметров, у которых default != 0.
+const CR_DEFAULT_VALUES = { "Mask Strength": 100, "Mask Blur": 0, "Invert Mask": false };
+const CR_STATE_DEFAULTS = { cr_mask_strength: 100, cr_mask_blur: 0, cr_mask_invert: 0 };
+
+// Размытие маски — те же три box-blur, что и в Python (OreX_CameraRaw.blur_mask),
+// чтобы живое превью совпадало с итоговым результатом.
+function crBoxesForGauss(sigma, n) {
+    const wIdeal = Math.sqrt((12 * sigma * sigma / n) + 1);
+    let wl = Math.floor(wIdeal);
+    if (wl % 2 === 0) wl -= 1;
+    wl = Math.max(wl, 1);
+    const wu = wl + 2;
+    const mIdeal = (12 * sigma * sigma - n * wl * wl - 4 * n * wl - 3 * n) / (-4 * wl - 4);
+    const m = Math.floor(mIdeal + 0.5);
+    const sizes = [];
+    for (let i = 0; i < n; i++) sizes.push(i < m ? wl : wu);
+    return sizes;
+}
+
+function crBoxBlurH(src, dst, w, h, r) {
+    const size = 2 * r + 1;
+    for (let y = 0; y < h; y++) {
+        const base = y * w;
+        let acc = src[base] * (r + 1);
+        for (let i = 1; i <= r; i++) acc += src[base + Math.min(i, w - 1)];
+        for (let x = 0; x < w; x++) {
+            dst[base + x] = acc / size;
+            acc += src[base + Math.min(x + r + 1, w - 1)] - src[base + Math.max(x - r, 0)];
+        }
+    }
+}
+
+function crBoxBlurV(src, dst, w, h, r) {
+    const size = 2 * r + 1;
+    for (let x = 0; x < w; x++) {
+        let acc = src[x] * (r + 1);
+        for (let i = 1; i <= r; i++) acc += src[Math.min(i, h - 1) * w + x];
+        for (let y = 0; y < h; y++) {
+            dst[y * w + x] = acc / size;
+            acc += src[Math.min(y + r + 1, h - 1) * w + x] - src[Math.max(y - r, 0) * w + x];
+        }
+    }
+}
+
+function crBlurMask(mask, w, h, sigma) {
+    if (!(sigma > 0)) return mask;
+    let a = Float32Array.from(mask);
+    const b = new Float32Array(mask.length);
+    for (const size of crBoxesForGauss(sigma, 3)) {
+        const r = (size - 1) >> 1;
+        if (r <= 0) continue;
+        crBoxBlurH(a, b, w, h, r);
+        crBoxBlurV(b, a, w, h, r);
+    }
+    return a;
+}
+
+// Эффективная маска: инверсия -> размытие -> ограничение 0..1 -> сила (0..100).
+// Радиус размытия относительно размера кадра (blur/2 px на кадр 1024 px).
+// cache (необязательно) хранит результат до применения силы, чтобы ползунок
+// силы не пересчитывал размытие.
+function crEffectiveMask(raw, w, h, invert, blurValue, strength, cache) {
+    const key = `${invert ? 1 : 0}|${blurValue}|${w}x${h}`;
+    let base = (cache && cache.key === key && cache.raw === raw) ? cache.data : null;
+    if (!base) {
+        let m = raw;
+        if (invert) {
+            m = new Float32Array(raw.length);
+            for (let i = 0; i < raw.length; i++) m[i] = 1 - raw[i];
+        }
+        if (blurValue > 0) {
+            const sigma = (blurValue / 2) * (Math.max(w, h) / 1024);
+            m = crBlurMask(m, w, h, sigma);
+        }
+        base = new Float32Array(m.length);
+        for (let i = 0; i < m.length; i++) {
+            const v = m[i];
+            base[i] = v < 0 ? 0 : (v > 1 ? 1 : v);
+        }
+        if (cache) { cache.key = key; cache.raw = raw; cache.data = base; }
+    }
+    const k = (Number.isFinite(strength) ? strength : 100) / 100;
+    const out = new Float32Array(base.length);
+    for (let i = 0; i < base.length; i++) out[i] = base[i] * k;
+    return out;
+}
+
+// Result = Original * (1 - M) + Edited * M (по RGB, прозрачность результата не трогаем).
+// resData меняется на месте.
+function crBlendWithMask(origData, resData, alpha) {
+    for (let p = 0, i = 0; p < alpha.length; p++, i += 4) {
+        const m = alpha[p];
+        if (m >= 1) continue;
+        const im = 1 - m;
+        resData[i]     = origData[i]     * im + resData[i]     * m;
+        resData[i + 1] = origData[i + 1] * im + resData[i + 1] * m;
+        resData[i + 2] = origData[i + 2] * im + resData[i + 2] * m;
+    }
+}
+// ==== OREX MASK HELPERS END ====
+
+// Читает превью маски (серое PNG) в Float32Array 0..1 нужного размера.
+function crLoadMaskRaw(maskImg, w, h) {
+    const c = document.createElement("canvas");
+    c.width = w; c.height = h;
+    const cx = c.getContext("2d", { willReadFrequently: true });
+    cx.imageSmoothingEnabled = true;
+    cx.imageSmoothingQuality = "high";
+    cx.drawImage(maskImg, 0, 0, w, h);
+    const d = cx.getImageData(0, 0, w, h).data;
+    const out = new Float32Array(w * h);
+    for (let p = 0, i = 0; p < out.length; p++, i += 4) out[p] = d[i] / 255;
+    return out;
+}
 
 export function processPixels(srcData, targetData, w, h, crState, hState, cState) {
     // Дополняем hState до полной структуры (см. комментарий у ensureHslState) —
@@ -2378,6 +2797,7 @@ export function processPixels(srcData, targetData, w, h, crState, hState, cState
     const cont = crState.cr_cont / 100.0;
     const high = crState.cr_high / 100.0;
     const shad = crState.cr_shad / 100.0;
+    const mid = (crState.cr_mid || 0) / 100.0;
     const white = crState.cr_white / 100.0;
     const black = crState.cr_black / 100.0;
     const temp = crState.cr_temp / 200.0;
@@ -2408,9 +2828,17 @@ export function processPixels(srcData, targetData, w, h, crState, hState, cState
         return;
     }
 
-    // Гауссовский шум (Box-Muller) — чтобы зерно в живом превью совпадало
-    // по распределению с np.random.normal в финальном Python-рендере,
-    // а не с равномерным Math.random().
+    // Гауссовский шум (Box-Muller) от воспроизводимого генератора (mulberry32):
+    // тот же Grain Seed -> то же зерно, поэтому в живом превью оно не "дрожит"
+    // при каждом движении ползунка. По распределению совпадает с Python-рендером
+    // (там numpy-генератор с тем же seed), но не пиксель в пиксель.
+    let rngState = ((Number(crState.cr_grain_seed) || 0) >>> 0);
+    const nextUniform = () => {
+        rngState = (rngState + 0x6D2B79F5) | 0;
+        let t = Math.imul(rngState ^ (rngState >>> 15), 1 | rngState);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
     let spareGaussian = null;
     const nextGaussian = () => {
         if (spareGaussian !== null) {
@@ -2419,8 +2847,8 @@ export function processPixels(srcData, targetData, w, h, crState, hState, cState
             return v;
         }
         let u = 0, v = 0;
-        while (u === 0) u = Math.random();
-        while (v === 0) v = Math.random();
+        while (u === 0) u = nextUniform();
+        while (v === 0) v = nextUniform();
         const mag = Math.sqrt(-2.0 * Math.log(u));
         spareGaussian = mag * Math.sin(2.0 * Math.PI * v);
         return mag * Math.cos(2.0 * Math.PI * v);
@@ -2480,6 +2908,14 @@ export function processPixels(srcData, targetData, w, h, crState, hState, cState
             if (mask < 0) mask = 0; else if (mask > 1) mask = 1;
             const adj = mask * high * 0.5;
             r += r * adj; g += g * adj; b += b * adj;
+        }
+
+        if (mid !== 0) {
+            // Колоколообразный вес по яркости (как в Python): 1 в середине, 0 в чёрном и белом.
+            let ml = luma;
+            if (ml < 0) ml = 0; else if (ml > 1) ml = 1;
+            const adj = 4.0 * ml * (1.0 - ml) * mid * 0.25;
+            r += adj; g += adj; b += adj;
         }
 
         if (white !== 0) {

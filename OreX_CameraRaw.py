@@ -1,5 +1,6 @@
 import os
 import json
+import math
 import random
 
 import torch
@@ -39,13 +40,27 @@ class OreX_CameraRaw:
                 "HSL Data": ("STRING", {"default": "{}"}),
                 "Curve Active": ("BOOLEAN", {"default": False}),
                 "Curve Data": ("STRING", {"default": "{}"}),
+
+                # ==== Mask Settings (используются, только если подключён вход mask) ====
+                "Mask Strength": ("INT", {"default": 100, "min": 0, "max": 100, "step": 1, "display": "slider"}),
+                "Mask Blur": ("INT", {"default": 0, "min": 0, "max": 100, "step": 1, "display": "slider"}),
+                "Invert Mask": ("BOOLEAN", {"default": False}),
+
+                # ==== Stage 2 ====
+                "Midtones": ("INT", {"default": 0, "min": -150, "max": 150, "step": 1, "display": "slider"}),
+                # Число, определяющее рисунок зерна: тот же seed -> то же зерно. Имя намеренно не "seed",
+                # чтобы ComfyUI не добавлял лишний виджет "control after generate".
+                "Grain Seed": ("INT", {"default": 0, "min": 0, "max": 4294967295, "step": 1}),
+            },
+            "optional": {
+                "mask": ("MASK",),
             }
         }
 
     CATEGORY = "OreX/Filters"
-    DESCRIPTION = "Advanced Color Correction Node featuring Camera Raw, HSL, and RGB Curves."
-    RETURN_TYPES = ("IMAGE",)
-    RETURN_NAMES = ("IMAGE",)
+    DESCRIPTION = "Advanced Color Correction Node featuring Camera Raw, HSL, and RGB Curves. Optional MASK input limits the correction to the white area (soft edges blend smoothly). The mask output returns the final mask used for blending (inverted, blurred, strength applied). Grain is reproducible via Grain Seed; invalid (NaN/Inf) values are sanitized."
+    RETURN_TYPES = ("IMAGE", "MASK")
+    RETURN_NAMES = ("IMAGE", "mask")
     FUNCTION = "process"
     OUTPUT_NODE = True 
 
@@ -263,15 +278,17 @@ class OreX_CameraRaw:
         colorfulness = kwargs.get("cr_colorfulness", 0)
         dehz = kwargs.get("cr_dehz", 0)
         grain = kwargs.get("cr_grain", 0)
+        grain_seed = int(kwargs.get("cr_grain_seed", 0)) & 0xFFFFFFFF
+        mid = kwargs.get("cr_mid", 0)
         vignette = kwargs.get("cr_vignette", 0)
 
-        needs_cr = any(v != 0 for v in [exp, high, shad, white, black, temp, tint, colorfulness, dehz, grain, vignette, cont, sat, sharp, clar, tex, blur])
+        needs_cr = any(v != 0 for v in [exp, high, shad, white, black, mid, temp, tint, colorfulness, dehz, grain, vignette, cont, sat, sharp, clar, tex, blur])
         needs_hsl = kwargs.get("hsl_active", False) and kwargs.get("hsl_data", "{}") != "{}"
         
         hsl_state = {}
         if needs_hsl:
             try:
-                hsl_state = json.loads(kwargs["hsl_data"])
+                hsl_state = self.load_json_strict(kwargs["hsl_data"])
                 has_hsl_changes = hsl_state.get("colorize", False)
                 if not has_hsl_changes:
                     for key in ["master", "reds", "yellows", "greens", "cyans", "blues", "magentas"]:
@@ -288,7 +305,7 @@ class OreX_CameraRaw:
         curve_state = {}
         if needs_curve:
             try:
-                curve_state = json.loads(kwargs.get("curve_data", "{}"))
+                curve_state = self.load_json_strict(kwargs.get("curve_data", "{}"))
                 needs_curve = self.curve_is_active(curve_state)
             except Exception as e:
                 print(f"OreX_CameraRaw: Не удалось разобрать Curve Data - {e}")
@@ -324,6 +341,12 @@ class OreX_CameraRaw:
                 if high != 0:
                     mask = np.clip((luma - 0.5) / 0.5, 0, 1)
                     arr += arr * mask[..., None] * (high/100.0) * 0.5
+
+                if mid != 0:
+                    # Колоколообразный вес по яркости: 1 в серединке, 0 в чёрном и белом.
+                    # Чёрная и белая точки не сдвигаются, сдвиг одинаков для R, G, B.
+                    m_l = np.clip(luma, 0.0, 1.0)
+                    arr += (4.0 * m_l * (1.0 - m_l))[..., None] * (mid / 100.0) * 0.25
 
                 if white != 0:
                     arr += (arr ** 2) * (white/100.0) * 0.5
@@ -375,8 +398,10 @@ class OreX_CameraRaw:
                     arr = arr * vig_mask[..., None]
 
                 if grain > 0:
-                    noise = np.random.normal(0, grain/200.0, arr.shape)
-                    arr += noise
+                    # Воспроизводимое яркостное зерно (один шум на R, G, B — как в живом превью).
+                    rng = np.random.default_rng(grain_seed)
+                    noise = rng.standard_normal(arr.shape[:2], dtype=np.float32) * (grain / 200.0)
+                    arr += noise[..., None]
 
             arr = np.clip(arr, 0.0, 1.0)
             
@@ -390,7 +415,9 @@ class OreX_CameraRaw:
                     h_val = master.get("h", 0)
                     if h_val < 0: h_val += 360
                     hh = np.full_like(hh, h_val)
-                    ss = np.clip(0.5 + (master.get("s", 0) / 100.0), 0.0, 1.0)
+                    # Colorize: насыщенность одинакова для всех пикселей (как в живом превью). Должен быть массив
+                    # той же формы, что hh и ll, иначе np.stack ниже падает с ValueError.
+                    ss = np.full_like(ss, np.clip(0.5 + (master.get("s", 0) / 100.0), 0.0, 1.0))
                     ll = self.apply_lightness_like_photoshop(ll, master.get("l", 0) / 100.0)
                 else:
                     master = hsl_state.get("master", {"h":0, "s":0, "l":0})
@@ -466,10 +493,197 @@ class OreX_CameraRaw:
 
         return img
 
-    def process(self, image, **kwargs):
+    # ------------------------------------------------------------------
+    # Маска / Mask
+    # Белое — применяем коррекцию, чёрное — оставляем оригинал, серое —
+    # смешиваем пропорционально. Смешивание делается один раз в самом
+    # конце: Result = Original * (1 - M) + Edited * M, поэтому маска
+    # одинаково ограничивает и цвет, и резкость, и размытие, и остальное.
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _reject_json_constant(name):
+        raise ValueError(f"недопустимое значение {name} / invalid value {name}")
+
+    @classmethod
+    def _assert_finite(cls, obj):
+        """Рекурсивно проверяет, что в разобранном JSON нет NaN/Inf (в т.ч. из чисел вроде 1e999)."""
+        if isinstance(obj, float):
+            if not math.isfinite(obj):
+                raise ValueError("число вне допустимого диапазона (NaN/Inf) / non-finite number")
+        elif isinstance(obj, dict):
+            for v in obj.values():
+                cls._assert_finite(v)
+        elif isinstance(obj, (list, tuple)):
+            for v in obj:
+                cls._assert_finite(v)
+
+    @classmethod
+    def load_json_strict(cls, text):
+        """json.loads, который отвергает NaN/Infinity (Python их по умолчанию принимает)."""
+        obj = json.loads(text, parse_constant=cls._reject_json_constant)
+        cls._assert_finite(obj)
+        return obj
+
+    @staticmethod
+    def _boxes_for_gauss(sigma, n=3):
+        """Нечётные размеры n последовательных box-blur, приближающих гауссиан.
+        Тот же алгоритм реализован в JS (живое превью), чтобы результат совпадал."""
+        w_ideal = math.sqrt((12.0 * sigma * sigma / n) + 1.0)
+        wl = int(math.floor(w_ideal))
+        if wl % 2 == 0:
+            wl -= 1
+        wl = max(wl, 1)
+        wu = wl + 2
+        m_ideal = (12.0 * sigma * sigma - n * wl * wl - 4.0 * n * wl - 3.0 * n) / (-4.0 * wl - 4.0)
+        m = int(math.floor(m_ideal + 0.5))
+        return [wl if i < m else wu for i in range(n)]
+
+    @staticmethod
+    def _box_blur_axis(a, radius, axis):
+        """Box-blur вдоль одной оси с повтором крайних значений на границе."""
+        if radius <= 0:
+            return a
+        a = np.moveaxis(a, axis, 0)
+        n = a.shape[0]
+        pad_width = [(radius, radius)] + [(0, 0)] * (a.ndim - 1)
+        padded = np.pad(a, pad_width, mode="edge").astype(np.float64)
+        cs = np.cumsum(padded, axis=0)
+        cs = np.concatenate([np.zeros((1,) + cs.shape[1:], dtype=cs.dtype), cs], axis=0)
+        out = (cs[2 * radius + 1: 2 * radius + 1 + n] - cs[:n]) / float(2 * radius + 1)
+        return np.moveaxis(out, 0, axis).astype(np.float32)
+
+    @classmethod
+    def blur_mask(cls, mask, sigma):
+        """Размытие 2D-маски (приближение гауссиана тремя box-blur)."""
+        if not (sigma > 0):
+            return mask
+        out = mask.astype(np.float32)
+        for size in cls._boxes_for_gauss(sigma, 3):
+            r = (size - 1) // 2
+            out = cls._box_blur_axis(out, r, 0)
+            out = cls._box_blur_axis(out, r, 1)
+        return out
+
+    @staticmethod
+    def _resize_mask_2d(m2d, width, height):
+        """Билинейное изменение размера одной 2D-маски (float, без округления до 0/1)."""
+        resample = getattr(Image, "Resampling", Image).BILINEAR
+        pil = Image.fromarray(m2d.astype(np.float32))
+        return np.array(pil.resize((int(width), int(height)), resample), dtype=np.float32)
+
+    @classmethod
+    def prepare_raw_mask(cls, mask, batch, height, width):
+        """Приводит MASK к виду float32 [B, H, W] в диапазоне 0..1 под размер изображения.
+        Мягкие края сохраняются (никакого округления до 0/1)."""
+        if hasattr(mask, "detach"):
+            m = mask.detach().cpu().float().numpy()
+        else:
+            m = np.asarray(mask, dtype=np.float32)
+        m = np.nan_to_num(m, nan=0.0, posinf=1.0, neginf=0.0).astype(np.float32)
+
+        if m.ndim == 2:
+            m = m[None]
+        elif m.ndim == 4:
+            if m.shape[1] == 1:
+                m = m[:, 0]
+            elif m.shape[-1] == 1:
+                m = m[..., 0]
+            else:
+                raise ValueError(
+                    f"OreX_CameraRaw: неподдерживаемая форма маски {tuple(m.shape)}. / "
+                    f"Unsupported mask shape {tuple(m.shape)}."
+                )
+        elif m.ndim != 3:
+            raise ValueError(
+                f"OreX_CameraRaw: неподдерживаемая форма маски {tuple(m.shape)}. / "
+                f"Unsupported mask shape {tuple(m.shape)}."
+            )
+
+        mb = m.shape[0]
+        if mb != 1 and mb != batch:
+            raise ValueError(
+                f"OreX_CameraRaw: в маске {mb} шт., а изображений {batch}. Нужна одна маска на все изображения "
+                f"или столько же масок, сколько изображений. / "
+                f"The mask batch ({mb}) does not match the image batch ({batch}): use one mask for all images "
+                f"or the same number of masks as images."
+            )
+
+        if m.shape[1] != height or m.shape[2] != width:
+            print(
+                f"OreX_CameraRaw: размер маски {m.shape[2]}x{m.shape[1]} не равен размеру изображения "
+                f"{width}x{height}, маска растянута до размера изображения. / "
+                f"Mask size {m.shape[2]}x{m.shape[1]} differs from image size {width}x{height}; "
+                f"the mask was resized to the image."
+            )
+            m = np.stack([cls._resize_mask_2d(x, width, height) for x in m], axis=0)
+
+        m = np.clip(m, 0.0, 1.0).astype(np.float32)
+        if mb == 1 and batch > 1:
+            m = np.repeat(m, batch, axis=0)
+        return m
+
+    @classmethod
+    def effective_mask(cls, raw_mask, invert, blur_value, strength):
+        """Порядок: инверсия -> размытие -> ограничение 0..1 -> сила (0..100).
+        Радиус размытия задан относительно размера кадра (blur/2 px на кадр 1024 px),
+        поэтому превью и результат выглядят одинаково при любом разрешении."""
+        m = raw_mask
+        if invert:
+            m = 1.0 - m
+        if blur_value > 0:
+            h, w = m.shape
+            sigma = (float(blur_value) / 2.0) * (max(h, w) / 1024.0)
+            m = cls.blur_mask(m, sigma)
+        m = np.clip(m, 0.0, 1.0)
+        return (m * (float(strength) / 100.0)).astype(np.float32)
+
+    @staticmethod
+    def blend_with_effective(original, result, effective):
+        """Смешивает оригинал (float, без потери точности) и результат по готовой
+        эффективной маске [H, W] (0..1)."""
+        m = effective[..., None]
+        orig_rgb = np.clip(np.nan_to_num(original[..., :3]), 0.0, 1.0)
+        out = result.copy()
+        out[..., :3] = orig_rgb * (1.0 - m) + result[..., :3] * m
+        return out.astype(np.float32)
+
+    @classmethod
+    def blend_with_mask(cls, original, result, raw_mask, invert, blur_value, strength):
+        """Смешивает оригинал и результат по маске (инверсия -> размытие -> сила)."""
+        eff = cls.effective_mask(raw_mask, invert, blur_value, strength)
+        return cls.blend_with_effective(original, result, eff)
+
+    @staticmethod
+    def build_mask_output(effective_masks, batch, height, width):
+        """Выход MASK: итоговая маска, которой смешивался результат (уже размытая,
+        с учётом инверсии и силы). Если маска не подключена — белая маска на весь кадр."""
+        if effective_masks is None:
+            arr = np.ones((batch, height, width), dtype=np.float32)
+        else:
+            arr = np.stack(effective_masks, axis=0).astype(np.float32)
+        return torch.from_numpy(arr)
+
+    def process(self, image, mask=None, **kwargs):
         cr_enable = kwargs.get("Enable Settings", True)
+
+        grain_seed_base = int(kwargs.get("Grain Seed", 0))
+        mask_invert = bool(kwargs.get("Invert Mask", False))
+        mask_blur = int(kwargs.get("Mask Blur", 0))
+        mask_strength = int(kwargs.get("Mask Strength", 100))
+
+        # Маска подготавливается всегда, когда подключена (в том числе при выключенных
+        # настройках), чтобы превью в интерфейсе могло её показать. None — маски нет.
+        raw_masks = None
+        eff_masks = None
+        if mask is not None:
+            raw_masks = self.prepare_raw_mask(mask, image.shape[0], image.shape[1], image.shape[2])
+            # Итоговая маска считается один раз: ею и смешивается результат, и заполняется выход mask.
+            eff_masks = [self.effective_mask(raw_masks[i], mask_invert, mask_blur, mask_strength)
+                         for i in range(raw_masks.shape[0])]
+        mask_out = self.build_mask_output(eff_masks, image.shape[0], image.shape[1], image.shape[2])
+
         if not cr_enable:
-            return self._generate_output(image)
+            return self._generate_output(image, None, raw_masks, mask_out)
 
         mapped_kwargs = {
             "cr_enable": cr_enable,
@@ -487,6 +701,7 @@ class OreX_CameraRaw:
             "cr_clar": kwargs.get("Clarity", 0),
             "cr_dehz": kwargs.get("Dehaze", 0),
             "cr_grain": kwargs.get("Grain", 0),
+            "cr_mid": kwargs.get("Midtones", 0),
             "cr_sharp": kwargs.get("Sharpening", 0),
             "cr_blur": kwargs.get("Gaussian Blur", 0),
             "cr_vignette": kwargs.get("Vignette", 0),
@@ -498,29 +713,61 @@ class OreX_CameraRaw:
         }
         
         out_images = []
-        for img_tensor in image:
+        warned_nonfinite = False
+        for idx, img_tensor in enumerate(image):
             arr = img_tensor.cpu().numpy()
+
+            # Защита от NaN/Inf во входном изображении (например, VAE в fp16 иногда их выдаёт):
+            # заменяем на допустимые значения и один раз сообщаем, чтобы было видно, что проблема выше по цепочке.
+            finite = np.isfinite(arr)
+            if not finite.all():
+                if not warned_nonfinite:
+                    print(
+                        f"OreX_CameraRaw: во входном изображении {int((~finite).sum())} значений NaN/Inf "
+                        f"(кадр {idx}), они заменены (NaN->0, +Inf->1, -Inf->0). Проверьте узлы выше по цепочке. / "
+                        f"The input image contains {int((~finite).sum())} NaN/Inf values (frame {idx}); "
+                        f"they were replaced (NaN->0, +Inf->1, -Inf->0). Check the nodes upstream."
+                    )
+                    warned_nonfinite = True
+                arr = np.nan_to_num(arr, nan=0.0, posinf=1.0, neginf=0.0)
+
             img_pil = Image.fromarray(np.clip(arr * 255.0, 0, 255).astype(np.uint8))
-            
-            res_pil = self.apply_camera_raw(img_pil, mapped_kwargs)
-            
-            res_tensor = torch.from_numpy(np.array(res_pil).astype(np.float32) / 255.0)
+
+            # Для каждого кадра батча своё, но воспроизводимое зерно: seed + номер кадра.
+            frame_kwargs = dict(mapped_kwargs)
+            frame_kwargs["cr_grain_seed"] = (grain_seed_base + idx) & 0xFFFFFFFF
+
+            res_pil = self.apply_camera_raw(img_pil, frame_kwargs)
+            res_np = np.array(res_pil).astype(np.float32) / 255.0
+
+            # Маска: чёрная область возвращает оригинал без потерь, серая — смесь
+            if eff_masks is not None:
+                res_np = self.blend_with_effective(arr, res_np, eff_masks[idx])
+
+            # Гарантируем конечные значения 0..1 на выходе: NaN в следующих узлах (VAE Encode и др.) ломает всё.
+            res_np = np.clip(np.nan_to_num(res_np, nan=0.0, posinf=1.0, neginf=0.0), 0.0, 1.0).astype(np.float32)
+
+            res_tensor = torch.from_numpy(res_np)
             out_images.append(res_tensor)
             
         result_tensor = torch.stack(out_images, dim=0)
-        return self._generate_output(result_tensor, image)
+        return self._generate_output(result_tensor, image, raw_masks, mask_out)
 
-    def _generate_output(self, result_tensor, original_tensor=None):
+    def _generate_output(self, result_tensor, original_tensor=None, raw_masks=None, mask_tensor=None):
         """
         Сохраняем превью оригинального (неотфильтрованного) изображения.
         Это позволяет JS-редактору и ноде применять свои живые фильтры к исходнику, а не поверх других фильтров.
+        Если подключена маска, её превью (приведённое к размеру изображения, без инверсии/размытия/силы)
+        отдаётся в UI отдельным ключом orex_mask — JS применяет эти параметры вживую.
         """
         if original_tensor is None:
             original_tensor = result_tensor
             
         ui_images = []
+        ui_mask = []
         try:
             preview_arr = original_tensor[0].cpu().numpy()
+            preview_arr = np.nan_to_num(preview_arr, nan=0.0, posinf=1.0, neginf=0.0)
             preview_pil = Image.fromarray(np.clip(preview_arr * 255.0, 0, 255).astype(np.uint8))
             
             preview_filename = f"orex_cr_preview_{random.randint(100000, 999999)}.png"
@@ -535,8 +782,24 @@ class OreX_CameraRaw:
         except Exception as e:
             print(f"OreX_CameraRaw: Не удалось сгенерировать превью - {e}")
 
+        if raw_masks is not None:
+            try:
+                mask_u8 = (np.clip(raw_masks[0], 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+                mask_filename = f"orex_cr_mask_{random.randint(100000, 999999)}.png"
+                mask_path = os.path.join(folder_paths.get_temp_directory(), mask_filename)
+                Image.fromarray(mask_u8).save(mask_path, compress_level=1)
+                ui_mask.append({
+                    "filename": mask_filename,
+                    "subfolder": "",
+                    "type": "temp"
+                })
+            except Exception as e:
+                print(f"OreX_CameraRaw: Не удалось сгенерировать превью маски - {e}")
+
         # Возвращаем превью оригинала в UI, а результат - отфильтрованный
-        return {"ui": {"images": ui_images}, "result": (result_tensor,)}
+        if mask_tensor is None:
+            mask_tensor = self.build_mask_output(None, result_tensor.shape[0], result_tensor.shape[1], result_tensor.shape[2])
+        return {"ui": {"images": ui_images, "orex_mask": ui_mask}, "result": (result_tensor, mask_tensor)}
 
 NODE_CLASS_MAPPINGS = {
     "orex Camera Raw": OreX_CameraRaw

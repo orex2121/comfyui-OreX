@@ -9,7 +9,7 @@
 
 # 🤫 Comfyui - OreX nodes 
 
-Это активно наполняемый набор узлов для разных задач: работа с AI-моделями и сервисами (LM-Studio, Ollama, AI-ретушь и другая нейросетевая обработка), расширенная работа с изображениями, видео и аудио (загрузка, сохранение, кроп, разбиение и сборка изображений по частям, сравнение, объединение) и служебные узлы для управления workflow (строки, стили, пресеты, LoRA и т.д.).
+Это активно наполняемый набор узлов для разных задач: работа с AI-моделями и сервисами (LM-Studio, Ollama, AI-ретушь и другая нейросетевая обработка), расширенная работа с изображениями, видео и аудио (загрузка, сохранение, кроп и обратная вклейка кропа, расширение холста для аутпейнта, разбиение и сборка изображений по частям, сравнение, объединение) и служебные узлы для управления workflow (строки, стили, пресеты, LoRA и т.д.).
 
 💡 Набор узлов активно развивается 💡
 
@@ -60,6 +60,8 @@
 `36.` [🎬 RelayVSR Auto Chunked (OreX) — OreX (Олег К.)](#ru-36-relayvsr-auto-chunked)  
 `37.` [🎬 Load Video (OreX) — OreX (Олег К.)](#ru-37-load-video-orex)  
 [38. Редактор тегов Drama 3](#ru-38-drama3)  
+`39.` [🔲 Pad Image for Outpainting — OreX (Олег К.)](#ru-39-pad-image-for-outpainting)  
+`40.` [📌 Paste Crop — PaBoKor (Павел К.)](#ru-40-paste-crop)  
 `+` [🧰 Экспорт/импорт workflow как изображения](#ru-extra-workflow-image)  
 
 ### 📝 Описание узлов
@@ -106,14 +108,21 @@
 Продвинутый узел цветокоррекции: не просто набор слайдеров, а полноэкранный визуальный редактор с живым предпросмотром, который пересчитывается на JS в точности по той же математике, что и финальный рендер на Python — то, что видно в редакторе, соответствует результату после Run.
 
 **Узел поддерживает:**
-- 17 слайдеров Camera Raw: Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Temperature, Tint, Colorfulness, Saturation, Texture, Clarity, Dehaze, Grain, Sharpening, Gaussian Blur, Vignette — плюс общий переключатель `Enable Settings`, который отключает все настройки разом, не сбрасывая их значения (удобно для сравнения до/после).
+- 18 слайдеров Camera Raw: Exposure, Contrast, Highlights, Shadows, Midtones, Whites, Blacks, Temperature, Tint, Colorfulness, Saturation, Texture, Clarity, Dehaze, Grain, Sharpening, Gaussian Blur, Vignette — плюс общий переключатель `Enable Settings`, который отключает все настройки разом, не сбрасывая их значения (удобно для сравнения до/после). Midtones меняет яркость только в средних тонах и не сдвигает чёрную и белую точки.
+- Числовое окошко у каждого слайдера прямо на узле: точное значение можно ввести с клавиатуры (применяется по Enter или при потере фокуса); двойной клик по названию параметра возвращает его к значению по умолчанию. Такие же окошки есть и в полноэкранном редакторе.
+- **Работа с маской.** Необязательный вход `mask`: коррекция применяется только к белой области маски, чёрная область остаётся как в оригинале, серые значения (мягкие края) дают плавный переход. Смешивание выполняется один раз в самом конце (`результат = оригинал × (1 − маска) + скорректированное × маска`), поэтому маска одинаково ограничивает все эффекты — цвет, HSL, кривые, резкость, размытие, зерно, виньетку. Чёрная область возвращается без потерь.
+- Параметры маски: `Mask Strength` (0–100; непрозрачность коррекции внутри маски: 100 — полный эффект, 50 — половина, 0 — оригинал), `Mask Blur` (0–100; растушёвка краёв маски, радиус задаётся относительно размера кадра, поэтому превью и результат выглядят одинаково при любом разрешении) и `Invert Mask` (коррекция применяется вне белой области). Порядок обработки: инверсия → размытие → сила.
+- Маска автоматически приводится к размеру изображения (в консоль выводится предупреждение); можно подать одну маску на весь батч или по одной маске на каждое изображение — при несовпадении числа масок выдаётся понятная ошибка. Значения NaN/Inf в маске заменяются безопасными.
+- Живое превью с маской: после первого запуска (Run) превью на узле и полноэкранный редактор учитывают маску так же, как финальный результат, поэтому значения можно подбирать по тому, что реально останется в итоге. До первого запуска превью показывает эффект на всём кадре, так как маска ещё не посчитана.
+- Выходы: `IMAGE` — результат; `mask` — итоговая маска, которой смешивался результат (после инверсии, размытия и с учётом силы); если маска не подключена, выдаётся белая маска на весь кадр.
 - Панель **HSL**: Master-канал + 6 цветовых диапазонов (reds/yellows/greens/cyans/blues/magentas), у каждого — Hue/Saturation/Lightness; режим **Colorize** (перекрашивает изображение в один тон, сохраняя структуру светлот); инструмент-«пипетка» — клик по изображению сразу переключает на канал того цветового диапазона, к которому относится выбранный пиксель.
 - Панель **RGB Curves**: 4 независимых канала (общий RGB + отдельно R/G/B), плавная кривая через произвольные контрольные точки (сплайн Catmull-Rom), применяется как LUT на 256 значений.
-- Дополнительные детализирующие слайдеры: Texture (мелкие высокочастотные детали), Clarity (локальный контраст средних частот, с защитой светов и теней), Sharpening, Gaussian Blur, Grain (имитация плёночного зерна), Dehaze (в плюс — убирает дымку за счёт локального контраста/насыщенности в плоских участках, в минус — наоборот смягчает), Vignette.
+- Дополнительные детализирующие слайдеры: Texture (мелкие высокочастотные детали), Clarity (локальный контраст средних частот, с защитой светов и теней), Sharpening, Gaussian Blur, Grain (имитация плёночного зерна: яркостное и воспроизводимое — рисунок задаётся числом `Grain Seed`: тот же seed даёт то же зерно, в батче каждый кадр использует seed + свой номер; в живом превью зерно не «дрожит» при движении слайдеров; по виду и силе превью совпадает с результатом, но не пиксель в пиксель), Dehaze (в плюс — убирает дымку за счёт локального контраста/насыщенности в плоских участках, в минус — наоборот смягчает), Vignette.
 - Undo/Redo, сброс отдельного канала HSL/Curves и общий сброс Camera Raw, переключатель HQ Preview, кнопку Recenter (по клику центрирует и подгоняет масштаб, с индикатором процента), режим сравнения до/после.
 - Двуязычные (RU/EN) подсказки по каждому параметру — как во всплывающем тултипе на компактном виде узла, так и в самом полноэкранном редакторе.
 - Настройки HSL и Curves хранятся как JSON в скрытых текстовых полях (`HSL Data`, `Curve Data`) вместе с флагами активности — состояние редактора сохраняется вместе с workflow.
-- В превью узла (UI) всегда показывается оригинал без фильтров — чтобы JS-редактор всегда применял живые правки поверх исходника, а не поверх уже отфильтрованного результата.
+- В превью узла (UI) всегда показывается оригинал без фильтров — чтобы JS-редактор всегда применял живые правки поверх исходника, а не поверх уже отфильтрованного результата. Если подключена маска, вместе с оригиналом отдаётся и её превью — для живого предпросмотра с маской.
+- Защита от некорректных данных: NaN/Inf во входном изображении заменяются допустимыми значениями с предупреждением в консоли (так видно, что проблема выше по цепочке); JSON настроек HSL/Curves разбирается строго (значения NaN/Infinity отвергаются — такая настройка игнорируется с сообщением); результат всегда конечен и лежит в диапазоне 0–1. При выключенном `Enable Settings` изображение проходит без изменений.
 
 <a id="ru-4-cip-text-encode"></a>
 #### 4. 📝 Cip Text Encode
@@ -146,7 +155,9 @@
 - Защиту от искажений: если пропорции виджетов `width`/`height` разошлись с реальной обрезанной областью (например, остались от предыдущего изображения), итоговый размер пересчитывается от фактической рамки, а не от устаревших значений.
 - Превью выделения генерируется самим узлом (с уменьшением до 1024px для скорости) и двуязычные (RU/EN) подсказки по каждому параметру.
 - Подпись с итоговым размером в мегапикселях (`X.XX MP`) прямо на рамке выделения, над строкой `width × height px`; обновляется вживую при перетаскивании рамки и изменении параметров.
-- Вывод: обрезанное и масштабированное изображение (RGB), маска, итоговые ширина и высота, изображение с альфа-каналом (`image_rgba`).
+- Выход `crop_data` для обратной вклейки: положение вырезанной области (в пикселях исходного изображения) и размер исходного изображения. Формат совместим с WAS `CROP_DATA`, поэтому выход можно подключить и к WAS Image Paste Crop, но в первую очередь он предназначен для [📌 Paste Crop](#ru-40-paste-crop): обработанный кроп (апскейл, SUPIR, ретушь и т.д.) вклеивается обратно в исходное или в увеличенное изображение.
+- Описание узла (при наведении на шапку) и подсказки выходов на двух языках (английский текст, разделитель, русский текст).
+- Вывод: обрезанное и масштабированное изображение (RGB), маска, итоговые ширина и высота, изображение с альфа-каналом (`image_rgba`) и рамка кропа для вклейки (`crop_data`).
 
 <a id="ru-6-image-chunk-cut"></a>
 #### 6. 🧩 Image Chunk Cut
@@ -673,6 +684,54 @@ AI-ретушь кожи через модель ModelScope (`damo/cv_unet_skin_
 
 Узел использует штатные Video API и PyTorch из ComfyUI; дополнительные Python-пакеты не требуются.
 
+<a id="ru-39-pad-image-for-outpainting"></a>
+#### 39. 🔲 Pad Image for Outpainting
+Автор: OreX (Олег К.)
+
+Расширяет холст изображения для аутпейнта и готовит всё для возврата исходника на место: выдаёт расширенное изображение с предзаливкой новой области, маску области для дорисовки и `crop_data` для вклейки оригинала узлом [📌 Paste Crop](#ru-40-paste-crop). Не привязан к конкретной модели.
+
+**Узел поддерживает:**
+- Три режима расширения (`mode`): `Percentages` (отступы `left/top/right/bottom` в процентах от размера изображения), `Pixels` (отступы в пикселях) и `Aspect ratio` (расширение холста до нужных пропорций; изображение только дополняется, никогда не обрезается). В режиме `Aspect ratio` поля `left/top/right/bottom` не используются.
+- В режиме `Aspect ratio`: готовые пропорции (`aspect_ratio`: 1:1, 5:4, 4:3, 3:2, 16:9, 21:9, 4:5, 3:4, 2:3, 9:16, 9:21) или свои в формате W:H (`aspect_ratio` = `custom` и поле `custom_ratio`, например `5:7`); `anchor` (center, left, right, top, bottom, top-left, top-right, bottom-left, bottom-right) задаёт, где в новом холсте стоит оригинал (например, `left` — оригинал слева, поля добавляются справа).
+- Кратность размера холста (`multiplicity`, 1–64, по умолчанию 1): итоговые ширина и высота округляются вверх до кратного числа (обычно 8/16/32/64 под требования модели); лишние пиксели уходят на стороны, где уже есть отступ. Из-за округления пропорции в режиме `Aspect ratio` получаются приблизительными; для точных пропорций оставьте `1`.
+- Три способа предварительной заливки новой области (`fill_mode`): `Color` (сплошной цвет из поля `color`), `Edge` (растянутые крайние пиксели) и `Edge blur` (растянутый и размытый край; размер размытия задаёт `fill_blur`, 1–512).
+- Поле `color` с образцом цвета: клик по образцу открывает палитру из 21 цвета, системный выбор цвета и пипетку; клик по значению открывает ручной ввод: `#RRGGBB`, `#RGB`, `R,G,B` (0–255, например `34,34,34`), одно число как серый (например `128`) или название цвета. Названия цветов из старых workflow продолжают работать.
+- Смягчение маски `feathering`: градиент внутрь оригинала вдоль расширенных сторон (в режиме `Percentages` — % от меньшей стороны, в `Pixels` и `Aspect ratio` — пиксели; `0` — жёсткий край). Модель перерисовывает эту полосу, поэтому шов с оригиналом сливается лучше.
+- Поддержку RGBA: альфа-канал оригинала сохраняется, в новой области он непрозрачный.
+- Неактивные параметры показываются серыми и не реагируют на клики: `left/top/right/bottom` — в режиме `Aspect ratio`; `aspect_ratio`, `custom_ratio` и `anchor` — в режимах `Percentages` и `Pixels` (`custom_ratio` активен только при `aspect_ratio` = `custom`); `color` — когда заливка не `Color`; `fill_blur` — когда заливка не `Edge blur`. Значения серых параметров сохраняются.
+- Защиту от слишком больших холстов: сторона не может превышать 16384 пикселя.
+- Двуязычные подсказки EN/RU для всех параметров и выходов и описание узла (при наведении на шапку), включая пояснение, что к чему подключать.
+- Вывод: `IMAGE` (расширенное изображение с заливкой), `MASK` (1 = область для дорисовки; внутри оригинала — градиент `feathering`), `crop_data` (положение оригинала внутри расширенного холста), `width` и `height` расширенного холста.
+
+**Как использовать с моделями аутпейнта:**
+- Модели, которые работают с маской (Flux Fill, SDXL inpaint и подобные): подавайте `IMAGE` и `MASK`. Для большинства случаев хорошо подходит заливка `Edge blur`.
+- Модели-редакторы без маски (Qwen Edit, Kontext и подобные): достаточно `IMAGE` с заливкой и описания в промпте, что нужно дорисовать.
+- Точные требования зависят от конкретной модели; лучше проверить две-три заливки на одном изображении.
+
+**Вклейка исходного изображения обратно (схема с аутпейнтом):** исходное изображение → Pad Image for Outpainting → модель аутпейнта. Затем в [📌 Paste Crop](#ru-40-paste-crop): `base_image` ← результат аутпейнта, `paste_image` ← исходное изображение (то, что подавалось в Pad), `crop_data` ← выход `crop_data` этого узла. Если модель вернёт изображение другого размера, рамка пересчитается автоматически.
+
+> Совместимость: ключ узла и порядок прежних виджетов сохранены, параметр `units` из прежних версий теперь называется `mode` (и получил значение `Aspect ratio`), поэтому сохранённые workflow открываются как раньше. Workflow в API-формате, где поле названо `units`, нужно обновить.
+
+<a id="ru-40-paste-crop"></a>
+#### 40. 📌 Paste Crop
+Автор: PaBoKor (Павел К.)
+
+Вклеивает кусок изображения обратно в большее изображение по рамке из `crop_data`. Работает в паре с узлами [✂️ Crop](#ru-5-crop) и [🔲 Pad Image for Outpainting](#ru-39-pad-image-for-outpainting) (а также с узлами кропа WAS).
+
+**Две типовые схемы:**
+- **Кроп → обработка → вклейка.** Из исходного изображения вырезается нужный участок (Crop), обрабатывается (апскейл, SUPIR, ретушь и т.д.) и вклеивается обратно в исходное или в увеличенное изображение: `base_image` ← (апскейленный) оригинал, `paste_image` ← обработанный кроп, `crop_data` ← из Crop. Для чистой вклейки масштабируйте кроп и базу в одно и то же число раз по линейному размеру, чтобы при вклейке почти не было пересчёта.
+- **Аутпейнт → вклейка оригинала.** `base_image` ← результат аутпейнта, `paste_image` ← исходное изображение, `crop_data` ← из Pad Image for Outpainting.
+
+**Узел поддерживает:**
+- Входы: `base_image` — база, большое изображение, В КОТОРОЕ вклеивают (RGB или RGBA); `paste_image` — КУСОК, который вклеивают (RGB или RGBA, альфа работает как прозрачность); `crop_data` — рамка из Crop, Pad Image for Outpainting или узлов кропа WAS; необязательная `paste_mask` — маска в пространстве куска (1 = вклеивать, 0 = оставить базу).
+- Автоматический пересчёт рамки под размер базы: `crop_data` из узлов OreX хранит размер изображения, к которому относится рамка, поэтому база может быть другого размера (апскейленный оригинал, результат аутпейнта другого размера). Если `crop_data` пришёл от WAS (размера в нём нет), масштаб равен 1.
+- Приведение куска к размеру рамки методом `resize_method`: `bicubic` (по умолчанию; при уменьшении со сглаживанием), `bilinear`, `area` или `nearest-exact`. Пропорции куска должны совпадать с рамкой, а его геометрию (обрезка, поворот, отражение) менять нельзя.
+- Мягкий край `feather` (в пикселях базы): переход идёт внутрь куска; стороны рамки, лежащие на границе кадра, не растушёвываются, потому что шва там нет.
+- Учёт альфа-канала куска и маски `paste_mask`: вместе с `feather` они образуют итоговый вес вклейки. Альфа-канал базы не меняется.
+- Батчи: 1 кусок на N баз, N кусков на 1 базу и N на N.
+- Двуязычные подсказки EN/RU для всех входов и выходов и описание узла (при наведении на шапку) с указанием, что куда подключать.
+- Вывод: `image` — результат вклейки, `mask` — итоговый вес вклейки в размере базы (1 = взят кусок, 0 = оставлена база).
+
 <a id="ru-extra-workflow-image"></a>
 ### 🧰 Дополнительно: экспорт/импорт workflow как изображения
 
@@ -698,7 +757,7 @@ ___
 
 # 🤫 Comfyui - OreX nodes 
 
-This is an actively growing set of nodes for various tasks: working with AI models and services (LM-Studio, Ollama, AI skin retouching and other neural processing), extended handling of images, video and audio (loading, saving, cropping, chunk-splitting and stitching images, comparing, merging), and utility nodes for workflow management (strings, styles, presets, LoRA, and so on).
+This is an actively growing set of nodes for various tasks: working with AI models and services (LM-Studio, Ollama, AI skin retouching and other neural processing), extended handling of images, video and audio (loading, saving, cropping and pasting crops back, canvas extension for outpainting, chunk-splitting and stitching images, comparing, merging), and utility nodes for workflow management (strings, styles, presets, LoRA, and so on).
 
 💡 The node set is under active development 💡
 
@@ -749,6 +808,8 @@ You can support this project via this link: ❤️❤️❤️ **[D O N A T](htt
 `36.` [🎬 RelayVSR Auto Chunked (OreX) — OreX (Oleg K.)](#en-36-relayvsr-auto-chunked)  
 `37.` [🎬 Load Video (OreX) — OreX (Oleg K.)](#en-37-load-video-orex)  
 [38. Drama 3 Tag Editor](#en-38-drama3)  
+`39.` [🔲 Pad Image for Outpainting — OreX (Oleg K.)](#en-39-pad-image-for-outpainting)  
+`40.` [📌 Paste Crop — PaBoKor (Pavel K.)](#en-40-paste-crop)  
 `+` [🧰 Workflow image export/import](#en-extra-workflow-image)  
 
 ### 📝 Node descriptions
@@ -795,14 +856,21 @@ Author: PaBoKor (Pavel K.)
 An advanced color-grading node: not just a set of sliders, but a full-screen visual editor with a live preview that is recomputed in JS using the exact same math as the final Python render — what you see in the editor matches what you get after Run.
 
 **The node supports:**
-- 17 Camera Raw sliders: Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Temperature, Tint, Colorfulness, Saturation, Texture, Clarity, Dehaze, Grain, Sharpening, Gaussian Blur, Vignette — plus an overall `Enable Settings` toggle that disables all adjustments at once without resetting their values (handy for quick before/after comparisons).
+- 18 Camera Raw sliders: Exposure, Contrast, Highlights, Shadows, Midtones, Whites, Blacks, Temperature, Tint, Colorfulness, Saturation, Texture, Clarity, Dehaze, Grain, Sharpening, Gaussian Blur, Vignette — plus an overall `Enable Settings` toggle that disables all adjustments at once without resetting their values (handy for quick before/after comparisons). Midtones adjusts brightness in the middle tones only and leaves pure black and pure white where they are.
+- A numeric input box next to every slider right on the node: type an exact value (Enter or leaving the field applies it); double-clicking a parameter's name resets it to its default. The same boxes are available in the full-screen editor.
+- **Mask support.** An optional `mask` input: the correction is applied only inside the white area of the mask, black areas stay exactly as in the original, gray values (soft edges) blend smoothly. Blending is done once, at the very end (`result = original × (1 − mask) + corrected × mask`), so the mask limits every effect equally — color, HSL, curves, sharpening, blur, grain, vignette. The black area is returned without any loss.
+- Mask settings: `Mask Strength` (0–100; opacity of the correction inside the mask: 100 = full effect, 50 = half-way blend, 0 = the original), `Mask Blur` (0–100; feathers the mask edges, the radius is relative to the image size so the preview and the result look the same at any resolution) and `Invert Mask` (apply the correction outside the white area instead). Processing order: invert → blur → strength.
+- The mask is automatically resized to the image (a warning is printed to the console); one mask can be used for a whole batch, or one mask per image — a mismatched count gives a clear error. NaN/Inf values in the mask are replaced with safe ones.
+- Live preview with the mask: after the first Run, both the node preview and the full-screen editor take the mask into account exactly like the final result, so you tune values by what will actually remain in the output. Before the first Run the preview shows the effect over the whole frame because the mask has not been computed yet.
+- Outputs: `IMAGE` — the result; `mask` — the final mask used for blending (after inversion, blur and strength); if no mask is connected, a fully white mask is returned.
 - An **HSL** panel: a Master channel plus 6 color ranges (reds/yellows/greens/cyans/blues/magentas), each with Hue/Saturation/Lightness; a **Colorize** mode (recolors the whole image to a single hue while keeping the lightness structure); an eyedropper ("finger") tool — clicking the image jumps straight to whichever color-range channel that pixel belongs to.
 - An **RGB Curves** panel: 4 independent channels (combined RGB plus separate R/G/B), a smooth curve through arbitrary control points (Catmull-Rom spline), applied as a 256-value LUT.
-- Additional detail sliders: Texture (fine high-frequency detail), Clarity (mid-frequency local contrast, protected in highlights/shadows), Sharpening, Gaussian Blur, Grain (simulated film grain), Dehaze (positive values cut haze via local contrast/saturation in flat areas, negative values soften instead), Vignette.
+- Additional detail sliders: Texture (fine high-frequency detail), Clarity (mid-frequency local contrast, protected in highlights/shadows), Sharpening, Gaussian Blur, Grain (simulated film grain: luminance grain that is reproducible — the pattern is defined by `Grain Seed`: the same seed gives the same grain, in a batch each image uses seed + its index; in the live preview the grain no longer shimmers when you move sliders; the preview matches the result in look and strength, though not pixel for pixel), Dehaze (positive values cut haze via local contrast/saturation in flat areas, negative values soften instead), Vignette.
 - Undo/Redo, per-channel reset for HSL/Curves plus an overall Camera Raw reset, an HQ Preview toggle, a Recenter button (centers and fits the zoom on click, with a percentage readout), and a before/after compare mode.
 - Bilingual (RU/EN) tooltips for every parameter — both in the compact node view's tooltip and inside the full-screen editor itself.
 - HSL and Curves settings are stored as JSON in hidden text fields (`HSL Data`, `Curve Data`) alongside their active-state flags, so the editor's state is saved along with the workflow.
-- The node's UI preview always shows the unfiltered original — so the JS editor always applies live edits on top of the true source rather than on top of an already-filtered result.
+- The node's UI preview always shows the unfiltered original — so the JS editor always applies live edits on top of the true source rather than on top of an already-filtered result. If a mask is connected, its preview is sent along with the original — for the live preview with the mask.
+- Protection against invalid data: NaN/Inf in the input image are replaced with valid values and a warning is printed to the console (so you can see the problem is upstream); the HSL/Curves JSON is parsed strictly (NaN/Infinity values are rejected — that setting is ignored with a message); the output is always finite and within 0–1. With `Enable Settings` off the image passes through unchanged.
 
 <a id="en-4-cip-text-encode"></a>
 #### 4. 📝 Cip Text Encode
@@ -835,7 +903,9 @@ An interactive crop node with a visual selection box right on the node's canvas 
 - A safety net against distortion: if the width/height widgets' proportions no longer match the actual cropped box (e.g. stale values left over from a previous image), the final size is recalculated from the real crop box instead.
 - A selection preview generated by the node itself (downscaled to max 1024px for speed) and bilingual (RU/EN) tooltips for every parameter.
 - A label with the final size in megapixels (`X.XX MP`) drawn right on the selection box, above the `width × height px` line; it updates live while dragging the box or changing parameters.
-- Output: the cropped and resized image (RGB), the mask, the final width and height, and the image with its alpha channel (`image_rgba`).
+- A `crop_data` output for pasting back: the position of the cropped area (in pixels of the source image) and the size of the source image. The format is compatible with WAS `CROP_DATA`, so it can also be connected to WAS Image Paste Crop, but it is primarily meant for [📌 Paste Crop](#en-40-paste-crop): a processed crop (upscale, SUPIR, retouching, etc.) is pasted back into the source or an enlarged image.
+- A node description (shown when hovering the title) and output tooltips in two languages (English text, a separator, then Russian text).
+- Output: the cropped and resized image (RGB), the mask, the final width and height, the image with its alpha channel (`image_rgba`), and the crop box for pasting back (`crop_data`).
 
 <a id="en-6-image-chunk-cut"></a>
 #### 6. 🧩 Image Chunk Cut
@@ -1361,6 +1431,54 @@ Loads a regular video file through ComfyUI's native uploader and video player an
 - Bilingual EN/RU tooltips for every input and output.
 
 The node uses ComfyUI's native Video API and bundled PyTorch; no additional Python packages are required.
+
+<a id="en-39-pad-image-for-outpainting"></a>
+#### 39. 🔲 Pad Image for Outpainting
+Author: OreX (Oleg K.)
+
+Extends an image's canvas for outpainting and prepares everything needed to put the original back in place: outputs the extended image with the new area pre-filled, a mask of the area to paint, and `crop_data` for pasting the original back with [📌 Paste Crop](#en-40-paste-crop). Not tied to a specific model.
+
+**The node supports:**
+- Three extension modes (`mode`): `Percentages` (padding `left/top/right/bottom` as a percentage of the image size), `Pixels` (padding in pixels), and `Aspect ratio` (extends the canvas to the chosen proportions; the image is only extended, never cropped). In `Aspect ratio` mode the `left/top/right/bottom` fields are not used.
+- In `Aspect ratio` mode: ready-made ratios (`aspect_ratio`: 1:1, 5:4, 4:3, 3:2, 16:9, 21:9, 4:5, 3:4, 2:3, 9:16, 9:21) or your own as W:H (`aspect_ratio` = `custom` plus the `custom_ratio` field, e.g. `5:7`); `anchor` (center, left, right, top, bottom, top-left, top-right, bottom-left, bottom-right) sets where the original sits in the new canvas (e.g. `left` — the original is on the left and padding is added on the right).
+- Canvas size multiplicity (`multiplicity`, 1–64, default 1): the final width and height are rounded UP to a multiple (usually 8/16/32/64 depending on the model); extra pixels go to the sides that already have padding. Because of the rounding, proportions in `Aspect ratio` mode are approximate; keep `1` for exact proportions.
+- Three ways to pre-fill the new area (`fill_mode`): `Color` (a solid color from the `color` field), `Edge` (stretched border pixels), and `Edge blur` (stretched and blurred border; the blur size is set by `fill_blur`, 1–512).
+- A `color` field with a color swatch: clicking the swatch opens a 21-color palette, the system color picker and an eyedropper; clicking the value opens manual entry: `#RRGGBB`, `#RGB`, `R,G,B` (0–255, e.g. `34,34,34`), a single number as gray (e.g. `128`), or a color name. Color names from old workflows keep working.
+- Mask softening `feathering`: a gradient going INTO the original along the padded sides (in `Percentages` mode — % of the shorter side, in `Pixels` and `Aspect ratio` — pixels; `0` — hard edge). The model repaints this strip, so the seam with the original blends better.
+- RGBA support: the original's alpha channel is kept, and the new area is opaque.
+- Inactive parameters are greyed out and ignore clicks: `left/top/right/bottom` in `Aspect ratio` mode; `aspect_ratio`, `custom_ratio` and `anchor` in `Percentages` and `Pixels` modes (`custom_ratio` is active only when `aspect_ratio` = `custom`); `color` when the fill is not `Color`; `fill_blur` when the fill is not `Edge blur`. The values of greyed-out parameters are preserved.
+- Protection against oversized canvases: a side cannot exceed 16384 pixels.
+- Bilingual EN/RU tooltips for every parameter and output, plus a node description (shown when hovering the title) that explains what to connect where.
+- Output: `IMAGE` (the extended image with fill), `MASK` (1 = area to paint; inside the original — the `feathering` gradient), `crop_data` (the position of the original inside the extended canvas), and the extended canvas's `width` and `height`.
+
+**Using it with outpainting models:**
+- Models that work with a mask (Flux Fill, SDXL inpaint and similar): feed them `IMAGE` and `MASK`. The `Edge blur` fill suits most cases.
+- Editing models without a mask (Qwen Edit, Kontext and similar): the filled `IMAGE` and a prompt describing what to paint are enough.
+- Exact requirements depend on the particular model; it is best to try two or three fills on the same image.
+
+**Pasting the original back (outpainting scheme):** source image → Pad Image for Outpainting → outpainting model. Then in [📌 Paste Crop](#en-40-paste-crop): `base_image` ← the outpainting result, `paste_image` ← the source image (the one fed into Pad), `crop_data` ← this node's `crop_data` output. If the model returns an image of a different size, the box is rescaled automatically.
+
+> Compatibility: the node key and the order of the previous widgets are preserved; the `units` parameter from earlier versions is now called `mode` (and gained the `Aspect ratio` value), so saved workflows open as before. Workflows in API format where the field is named `units` need to be updated.
+
+<a id="en-40-paste-crop"></a>
+#### 40. 📌 Paste Crop
+Author: PaBoKor (Pavel K.)
+
+Pastes a piece of an image back into a bigger image using the box from `crop_data`. Works together with [✂️ Crop](#en-5-crop) and [🔲 Pad Image for Outpainting](#en-39-pad-image-for-outpainting) (and with WAS crop nodes).
+
+**Two typical schemes:**
+- **Crop → process → paste back.** A chosen area is cut out of the source image (Crop), processed (upscale, SUPIR, retouching, etc.) and pasted back into the source or an enlarged image: `base_image` ← the (upscaled) original, `paste_image` ← the processed crop, `crop_data` ← from Crop. For a clean paste, scale the crop and the base by the same linear factor so that almost no resampling happens during pasting.
+- **Outpaint → paste the original back.** `base_image` ← the outpainting result, `paste_image` ← the source image, `crop_data` ← from Pad Image for Outpainting.
+
+**The node supports:**
+- Inputs: `base_image` — the base, the bigger image the piece is pasted INTO (RGB or RGBA); `paste_image` — the PIECE being pasted (RGB or RGBA, alpha works as opacity); `crop_data` — the box from Crop, Pad Image for Outpainting, or WAS crop nodes; an optional `paste_mask` — a mask in the piece's space (1 = paste, 0 = keep the base).
+- Automatic rescaling of the box to the base image's size: `crop_data` from OreX nodes stores the size of the image the box refers to, so the base may have a different size (an upscaled original, an outpainting result of a different size). If `crop_data` comes from WAS (it has no size), the scale is 1.
+- Fitting the piece to the box size with `resize_method`: `bicubic` (default; antialiased when shrinking), `bilinear`, `area`, or `nearest-exact`. The piece's proportions must match the box, and its geometry (cropping, rotating, flipping) must not be changed.
+- A soft `feather` edge (in pixels of the base): the transition goes inside the piece; box sides lying on the image border are not feathered because there is no seam there.
+- Support for the piece's alpha channel and the `paste_mask`: together with `feather` they form the final paste weight. The base's alpha channel is left unchanged.
+- Batches: 1 piece to N bases, N pieces to 1 base, and N to N.
+- Bilingual EN/RU tooltips for every input and output, plus a node description (shown when hovering the title) that explains what to connect where.
+- Output: `image` — the pasted result, `mask` — the final paste weight at the base's size (1 = the piece is used, 0 = the base is kept).
 
 <a id="en-extra-workflow-image"></a>
 ### 🧰 Extra: workflow image export/import

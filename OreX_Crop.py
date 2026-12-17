@@ -8,6 +8,24 @@ import string
 import torch.nn.functional as F
 
 
+class CropData(tuple):
+    """
+    Совместим с WAS CROP_DATA: ведёт себя как обычный кортеж
+        ((crop_w, crop_h), (left, top, right, bottom))
+    но дополнительно несёт атрибут orig_size = (orig_w, orig_h) - размер изображения,
+    с которого делался кроп. Благодаря ему Paste Crop (OreX) может вклеивать кроп
+    в изображение ДРУГОГО размера (например, в апскейленный оригинал).
+    """
+
+    def __new__(cls, size, box, orig_size):
+        obj = super().__new__(cls, (size, box))
+        obj.orig_size = orig_size
+        return obj
+
+    def __getnewargs__(self):
+        return (self[0], self[1], self.orig_size)
+
+
 class OreXCrop:
     """
     A professional ComfyUI node for interactive high-precision cropping.
@@ -19,6 +37,11 @@ class OreXCrop:
       mask       - маска (конвенция ComfyUI: 1 = прозрачно)
       width/height
       image_rgba - RGBA изображение с сохранённой прозрачностью
+      crop_data  - данные рамки для обратной вклейки (формат совместим с WAS CROP_DATA):
+                   ((crop_w, crop_h), (left, top, right, bottom))
+                   crop_w/crop_h и left/top/right/bottom - в пикселях ИСХОДНОГО изображения
+                   (right/bottom - абсолютные координаты правого/нижнего края, не отступы).
+                   Дополнительно несёт .orig_size = (w, h) исходного изображения.
     """
 
     @classmethod
@@ -43,8 +66,21 @@ class OreXCrop:
             }
         }
 
-    RETURN_TYPES = ("IMAGE", "MASK", "INT", "INT", "IMAGE")
-    RETURN_NAMES = ("image", "mask", "width", "height", "image_rgba")
+    RETURN_TYPES = ("IMAGE", "MASK", "INT", "INT", "IMAGE", "CROP_DATA")
+    RETURN_NAMES = ("image", "mask", "width", "height", "image_rgba", "crop_data")
+    RETURN_TOOLTIPS = (
+        "Cropped RGB image resized to the target size.\n────────\nОбрезанное RGB-изображение, приведённое к целевому размеру.",
+        "Mask of the crop (1 = transparent, ComfyUI convention). Combines the input mask and the image's own alpha.\n────────\nМаска кропа (1 = прозрачно, конвенция ComfyUI). Объединяет входную маску и собственную альфу изображения.",
+        "Output width in pixels.\n────────\nШирина результата в пикселях.",
+        "Output height in pixels.\n────────\nВысота результата в пикселях.",
+        "RGBA version of the crop with transparency preserved.\n────────\nRGBA-версия кропа с сохранённой прозрачностью.",
+        "Crop box for pasting the processed crop back. Paste Crop (OreX): base_image = the (upscaled) original, paste_image = the processed crop, crop_data = this output. WAS Image Paste Crop works the same way.\n────────\nРамка кропа для обратной вклейки. Paste Crop (OreX): base_image = (апскейленный) оригинал, paste_image = обработанный кроп, crop_data = этот выход. WAS Image Paste Crop подключается так же.",
+    )
+    DESCRIPTION = (
+        "Interactive crop of any image area with a visual selection frame. Outputs the cropped image, mask, size, RGBA version and crop_data for pasting the processed crop back with Paste Crop (OreX).\n"
+        "────────\n"
+        "Интерактивный кроп любого участка изображения с визуальной рамкой выделения. Выдаёт обрезанное изображение, маску, размер, RGBA-версию и crop_data для обратной вклейки обработанного кропа через Paste Crop (OreX)."
+    )
     FUNCTION = "execute_crop"
     CATEGORY = "OreX/Image"
     OUTPUT_NODE = True
@@ -184,6 +220,13 @@ class OreXCrop:
             out_alpha = torch.ones((batch_size, final_height, final_width, 1), dtype=out_rgb.dtype, device=out_rgb.device)
         image_rgba = torch.cat([out_rgb, out_alpha], dim=-1)
 
+        # 6.1. crop_data для обратной вклейки (формат WAS CROP_DATA):
+        # ((размер рамки), (left, top, right, bottom)) - всё в пикселях ИСХОДНОГО изображения.
+        # Размер НЕ равен final_width/final_height: ресайз вклеивающий узел вернёт сам.
+        crop_data = CropData((int(right - left), int(bottom - top)),
+                             (int(left), int(top), int(right), int(bottom)),
+                             (int(w), int(h)))
+
         # 7. Generate Preview Image (RGB или RGBA, как у исходника)
         preview_results = []
         preview_tensor = image[0]
@@ -219,7 +262,7 @@ class OreXCrop:
                 "preview_scale": [preview_scale],
                 "orig_size": [int(w), int(h)]
             },
-            "result": (out_rgb, cropped_mask, final_width, final_height, image_rgba)
+            "result": (out_rgb, cropped_mask, final_width, final_height, image_rgba, crop_data)
         }
 
 
